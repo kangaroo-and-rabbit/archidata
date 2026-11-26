@@ -123,6 +123,12 @@
   anciennes et les nouvelles instances démarrent tour à tour) suppriment et reconstruisent chacune l'index de l'autre à
   chaque démarrage, au lieu de s'arrêter comme avant. Le WARN sur une collection synchronisée peu avant avec une autre
   empreinte le signale.
+- `IndexEngine.synchronize()` avec `setFailFast(false)` (CHANGEMENT DE COMPORTEMENT) : quand un index déclaré ne peut pas
+  être construit (doublons refusant un index `unique`), l'index obsolète qu'il devait remplacer (même clés, même
+  filtre partiel, même collation) n'est plus supprimé en fin de passage s'il est encore là. Il reste seul sur ses clés
+  et le prochain passage planifie de nouveau le remplacement. Avant, il était supprimé quand même et la collection restait
+  sans index sur ces clés. Avec `failFast` (défaut), le passage s'arrête à l'échec et rien n'est supprimé après lui. L'entrée de
+  `IndexReport.failures()` nomme l'index obsolète conservé.
 - `IndexPlan` : le détail d'un `DROP` dit par quel index déclaré il est remplacé quand le moteur le tient pour le même
   index (mêmes clés, même filtre partiel, même collation).
 

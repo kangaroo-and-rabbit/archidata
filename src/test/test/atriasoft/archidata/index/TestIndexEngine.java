@@ -462,7 +462,7 @@ public class TestIndexEngine {
 
 		// MongoDB's own refusal, with nothing added by a drop or a rebuild.
 		Assertions.assertTrue(ex.getMessage().contains("IndexOptionsConflict"), ex.getMessage());
-		Assertions.assertFalse(ex.getMessage().contains("dropped"), ex.getMessage());
+		Assertions.assertFalse(ex.getMessage().contains("was dropped"), ex.getMessage());
 		Assertions.assertFalse(ex.getMessage().contains("ebuilt"), ex.getMessage());
 		Assertions.assertEquals(Set.of("_id_", "by_hand", obsolete.getName()), realIndexNames());
 		Assertions.assertEquals(before, builtAt(obsolete.getName()), "the unique index was dropped and built again");
@@ -578,6 +578,31 @@ public class TestIndexEngine {
 		final String failure = report.failures().get(COLLECTION);
 		Assertions.assertTrue(failure.contains(uniqueReference.getName()), failure);
 		Assertions.assertTrue(failure.contains(uniqueLabel.getName()), failure);
+	}
+
+	@Test
+	public void testObsoleteIndexStaysWhenItsReplacementFailsToBuildAndTheEngineDoesNotFailFast() throws Exception {
+		final IndexSpec old = IndexSpec.asc("reference").name("first").unique().sparse();
+		final IndexSpec wanted = IndexSpec.asc("reference").name("second").unique();
+		final IndexSpec other = IndexSpec.asc("label").unique();
+		synchronizeDeclared(old, IndexSpec.asc("label"));
+		insertTwoDocumentsWithoutReference();
+
+		final IndexReport report = synchronizeDeclared(false, true, wanted, other);
+
+		Assertions.assertFalse(report.isSuccess());
+		final String failure = report.failures().get(COLLECTION);
+		Assertions.assertTrue(failure.contains("kar_second"), failure);
+		// The entry names the obsolete index that was kept, not only the log.
+		Assertions.assertTrue(failure.contains("obsolete index [kar_first] was kept"), failure);
+		// The index 'second' was to replace is the only one on its keys: it is not dropped at the end of the run.
+		Assertions.assertEquals(Set.of("_id_", "kar_first", other.getName()), realIndexNames());
+		Assertions.assertEquals(List.of("kar_label_1"), report.dropped().get(COLLECTION));
+		// Not cached as in sync: the next run tries again.
+		final IndexReport second = synchronizeDeclared(false, true, wanted, other);
+		Assertions.assertTrue(second.skippedCollections().isEmpty());
+		Assertions.assertFalse(second.isSuccess());
+		Assertions.assertTrue(realIndexNames().contains("kar_first"));
 	}
 
 	// ========== cache ==========

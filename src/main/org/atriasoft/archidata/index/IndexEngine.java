@@ -446,6 +446,8 @@ public final class IndexEngine {
 		final List<String> dropped = new ArrayList<>();
 		/** What happened to the indexes that were dropped and that an error made the engine put back. */
 		String note = "";
+		/** Obsolete indexes left in place because the index meant to replace them could not be built. */
+		final List<String> kept = new ArrayList<>();
 		/** Set when the engine cannot tell what the collection holds after an error. */
 		boolean stateUnknown = false;
 	}
@@ -504,7 +506,7 @@ public final class IndexEngine {
 		final MongoCollection<Document> collection = db.getCollection(collectionName);
 		final IndexWriter writer = writerOf(db, collection);
 		// The obsolete indexes still to drop. An entry leaves this map when it is dropped early (it stood in
-		// the way of a declared index).
+		// the way of a declared index) or kept (the index meant to replace it could not be built).
 		final Map<String, IndexAction> pendingDrops = new LinkedHashMap<>();
 		for (final IndexAction action : actions) {
 			if (action.kind() == IndexAction.Kind.DROP) {
@@ -532,6 +534,7 @@ public final class IndexEngine {
 						collectionName, action.indexName());
 			} catch (final MongoException ex) {
 				recordAll(dropped, collectionName, attempt.dropped);
+				keepObsoleteIndexesOfFailedCreation(db, collectionName, action, pendingDrops, attempt);
 				handleFailure(collectionName, action, ex, failures, attempt);
 				continue;
 			}
@@ -742,6 +745,34 @@ public final class IndexEngine {
 	private static final Set<Integer> INDETERMINATE_CODES = Set.of(10107, 13435, 10058, 11600, 11602, 13436, 189, 91,
 			50);
 
+	/**
+	 * A declared index that could not be built does not take with it the obsolete index it was to
+	 * replace: that one, if still there, remains the only one on its keys. It stays (it is not
+	 * dropped at the end of the run, which only matters when the engine does not fail fast), the
+	 * failure names it, and the next run plans the replacement again.
+	 */
+	private static void keepObsoleteIndexesOfFailedCreation(
+			final MongoDatabase db,
+			final String collectionName,
+			final IndexAction failed,
+			final Map<String, IndexAction> pendingDrops,
+			final Attempt attempt) {
+		if (pendingDrops.isEmpty()) {
+			return;
+		}
+		final Map<String, Document> existing = readExistingIndexes(db, collectionName);
+		final Object defaultCollation = defaultCollationOf(existing);
+		for (final Document index : existing.values()) {
+			final String name = index.getString("name");
+			if (pendingDrops.containsKey(name) && equivalent(failed.spec(), index, defaultCollation)) {
+				pendingDrops.remove(name);
+				attempt.kept.add(name);
+				LOGGER.warn("Index kept: {}.{}, its replacement {} could not be built", collectionName, name,
+						failed.indexName());
+			}
+		}
+	}
+
 	private static boolean isIndexConflict(final MongoCommandException ex) {
 		return ex.getErrorCode() == ERROR_INDEX_OPTIONS_CONFLICT;
 	}
@@ -786,6 +817,10 @@ public final class IndexEngine {
 			final Attempt attempt) {
 		String message = action.kind() + " " + collectionName + "." + action.indexName() + ": " + ex.getMessage();
 		message += attempt.note;
+		if (!attempt.kept.isEmpty()) {
+			message += " -- the obsolete index " + attempt.kept + " was kept (not dropped at the end of the run):"
+					+ " it is still the index on those keys.";
+		}
 		final boolean known = isDefinite(ex) && !attempt.stateUnknown;
 		if (!attempt.dropped.isEmpty()) {
 			message += " -- the index " + attempt.dropped + " of the collection '" + collectionName

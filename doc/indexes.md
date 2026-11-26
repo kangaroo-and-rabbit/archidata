@@ -141,6 +141,12 @@ The lock of the `KAR_index` collection has a lease of 120 s that is not renewed:
 that lets a second instance that starts meanwhile run a synchronization at the same time. That
 predates this behaviour, but the early drop makes it matter.
 
+When a declared index cannot be built and nothing was dropped for it (it sits next to the old one),
+the obsolete index it was to replace is left in place instead of being dropped at the end of the run,
+so that the collection keeps an index on those keys; this only shows with `setFailFast(false)`, since
+a failing run stops at once otherwise. The `IndexReport.failures()` entry names the obsolete index that
+was kept. The next run plans the replacement again.
+
 Two versions of an application that declare different indexes on the same keys (a rolling deployment
 where the old and the new instances start in turn) each drop and rebuild the other's index at every
 start, instead of stopping as they used to. The warning about a collection synchronized shortly
