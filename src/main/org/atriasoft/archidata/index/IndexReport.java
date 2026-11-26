@@ -8,8 +8,8 @@ import java.util.Map;
  *
  * @param created names of the created indexes, per collection
  * @param dropped names of the removed indexes, per collection
- * @param failures error message per index that could not be applied — only populated when the
- *        engine does not fail fast
+ * @param failures error messages per collection, one for each index that could not be applied (several
+ *        are joined with " | ") — only populated when the engine does not fail fast
  * @param skippedCollections collections skipped because the cache proved they were already in sync
  */
 public record IndexReport(

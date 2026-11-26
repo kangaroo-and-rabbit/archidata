@@ -2,6 +2,7 @@ package test.atriasoft.archidata.index;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Set;
 import java.util.TimeZone;
@@ -22,10 +23,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.model.IndexOptions;
 
 import test.atriasoft.archidata.ConfigureDb;
 import test.atriasoft.archidata.index.model.IndexModelEngine;
 import test.atriasoft.archidata.index.model.IndexModelEngineChanged;
+import test.atriasoft.archidata.index.model.IndexModelRedeclared;
 
 /**
  * Tests of the index synchronization against a real database: the diff, what it applies, and what
@@ -251,6 +254,330 @@ public class TestIndexEngine {
 		Assertions.assertEquals(1, report.failures().size());
 		// The other index of the collection was still created.
 		Assertions.assertTrue(realIndexNames().contains("kar_companyId_1_createdOn_-1"));
+	}
+
+	// ========== an index conflicting with a declared one on the same keys ==========
+
+	/** Synchronize {@link IndexModelRedeclared} with exactly these declarations (a new version of the code). */
+	private static IndexReport synchronizeDeclared(final IndexSpec... specs) throws Exception {
+		return synchronizeDeclared(true, true, specs);
+	}
+
+	private static IndexReport synchronizeDeclared(
+			final boolean failFast,
+			final boolean dropUnmanaged,
+			final IndexSpec... specs) throws Exception {
+		IndexRegistry.clear();
+		IndexRegistry.declare(IndexModelRedeclared.class, specs);
+		final IndexEngine engine = engine(IndexModelRedeclared.class);
+		engine.setFailFast(failFast);
+		engine.setDropUnmanaged(dropUnmanaged);
+		return engine.synchronize();
+	}
+
+	@Test
+	public void testChangedOptionsOnTheSameKeysReplaceTheIndex() throws Exception {
+		synchronizeDeclared(IndexSpec.asc("reference"));
+		Assertions.assertEquals(Set.of("_id_", "kar_reference_1"), realIndexNames());
+
+		// 'reference' becomes unique: same keys, other options, so another generated name.
+		final IndexSpec unique = IndexSpec.asc("reference").unique();
+		final IndexReport report = synchronizeDeclared(unique);
+
+		Assertions.assertTrue(report.isSuccess(), report.toString());
+		Assertions.assertEquals(Set.of("_id_", unique.getName()), realIndexNames());
+		Assertions.assertEquals(Boolean.TRUE, realIndex(unique.getName()).getBoolean("unique"));
+		Assertions.assertEquals(List.of("kar_reference_1"), report.dropped().get(COLLECTION));
+		Assertions.assertEquals(List.of(unique.getName()), report.created().get(COLLECTION));
+	}
+
+	@Test
+	public void testRenamedIndexOnTheSameKeysReplacesTheIndex() throws Exception {
+		synchronizeDeclared(IndexSpec.asc("label").name("first"));
+		Assertions.assertEquals(Set.of("_id_", "kar_first"), realIndexNames());
+
+		final IndexReport report = synchronizeDeclared(IndexSpec.asc("label").name("second"));
+
+		Assertions.assertTrue(report.isSuccess(), report.toString());
+		Assertions.assertEquals(Set.of("_id_", "kar_second"), realIndexNames());
+	}
+
+	@Test
+	public void testRenamedAndChangedOptionsReplaceTheIndex() throws Exception {
+		synchronizeDeclared(IndexSpec.asc("label").name("first"));
+
+		final IndexReport report = synchronizeDeclared(IndexSpec.asc("label").name("second").sparse());
+
+		Assertions.assertTrue(report.isSuccess(), report.toString());
+		Assertions.assertEquals(Set.of("_id_", "kar_second"), realIndexNames());
+		Assertions.assertEquals(Boolean.TRUE, realIndex("kar_second").getBoolean("sparse"));
+	}
+
+	@Test
+	public void testTtlChangeOnTheSameKeysReplacesTheIndex() throws Exception {
+		synchronizeDeclared(IndexSpec.asc("createdOn").expireAfterSeconds(60));
+		final IndexSpec longer = IndexSpec.asc("createdOn").expireAfterSeconds(3600);
+
+		final IndexReport report = synchronizeDeclared(longer);
+
+		Assertions.assertTrue(report.isSuccess(), report.toString());
+		Assertions.assertEquals(Set.of("_id_", longer.getName()), realIndexNames());
+		Assertions.assertEquals(3600, ((Number) realIndex(longer.getName()).get("expireAfterSeconds")).intValue());
+	}
+
+	@Test
+	public void testPlanTellsWhichIndexIsReplaced() throws Exception {
+		synchronizeDeclared(IndexSpec.asc("label").name("first"));
+		IndexRegistry.clear();
+		IndexRegistry.declare(IndexModelRedeclared.class, IndexSpec.asc("label").name("second"));
+
+		final IndexPlan plan = engine(IndexModelRedeclared.class).plan();
+
+		Assertions.assertEquals(Set.of("kar_first"), namesOf(plan, IndexAction.Kind.DROP));
+		Assertions.assertEquals(Set.of("kar_second"), namesOf(plan, IndexAction.Kind.CREATE));
+		final String detail = plan.of(IndexAction.Kind.DROP).get(0).detail();
+		Assertions.assertTrue(detail.contains("kar_second"), detail);
+		// The plan never touches the database.
+		Assertions.assertEquals(Set.of("_id_", "kar_first"), realIndexNames());
+	}
+
+	@Test
+	public void testHandMadeIndexOnADeclaredKeyIsReplacedByDefault() throws Exception {
+		collection().createIndex(new Document("label", 1), new com.mongodb.client.model.IndexOptions().name("by_hand"));
+		final IndexSpec plain = IndexSpec.asc("label");
+
+		final IndexReport report = synchronizeDeclared(plain);
+
+		Assertions.assertTrue(report.isSuccess(), report.toString());
+		Assertions.assertEquals(Set.of("_id_", plain.getName()), realIndexNames());
+	}
+
+	/**
+	 * When MongoDB started to collect the statistics of an index, which is when it was built: it changes if
+	 * the index is dropped and created again, even under the same name and definition.
+	 */
+	private static Date builtAt(final String name) {
+		for (final Document stat : collection().aggregate(List.of(new Document("$indexStats", new Document())))) {
+			if (name.equals(stat.getString("name"))) {
+				return stat.get("accesses", Document.class).getDate("since");
+			}
+		}
+		return null;
+	}
+
+	/** Plant an index by hand, as an operator or an older version of the code would have. */
+	private static void plant(final Document keys, final String name) {
+		collection().createIndex(keys, new IndexOptions().name(name));
+	}
+
+	/** A managed index, no more declared, that is unique with a partial filter on 'label'. */
+	private static IndexSpec obsoleteUniquePartial() {
+		return IndexSpec.asc("label").unique().partialFilter("{\"reference\": \"x\"}");
+	}
+
+	@Test
+	public void testForeignIndexBlocksAndAnObsoleteIndexOnAnotherPartialFilterIsLeftAlone() throws Exception {
+		final IndexSpec obsolete = obsoleteUniquePartial();
+		synchronizeDeclared(true, false, obsolete);
+		plant(new Document("label", 1), "by_hand");
+		final IndexSpec plain = IndexSpec.asc("label");
+		final Date before = builtAt(obsolete.getName());
+
+		// 'by_hand' (kept, not strict) is what MongoDB refuses on: the unrelated unique index must not pay for it.
+		final DataAccessException ex = Assertions.assertThrows(DataAccessException.class,
+				() -> synchronizeDeclared(true, false, plain));
+
+		Assertions.assertFalse(ex.getMessage().contains("was dropped"), ex.getMessage());
+		Assertions.assertEquals(before, builtAt(obsolete.getName()), "the obsolete index was dropped and built again");
+		Assertions.assertEquals(Set.of("_id_", "by_hand", obsolete.getName()), realIndexNames());
+	}
+
+	@Test
+	public void testForeignIndexBlocksAndAnEquivalentObsoleteIndexIsLeftAlone() throws Exception {
+		final IndexSpec obsolete = IndexSpec.asc("label").unique();
+		synchronizeDeclared(true, false, obsolete);
+		plant(new Document("label", 1), "by_hand");
+		final IndexSpec plain = IndexSpec.asc("label");
+		final Date before = builtAt(obsolete.getName());
+
+		// The obsolete index is on the same keys, but dropping it cannot remove the foreign index that blocks.
+		final DataAccessException ex = Assertions.assertThrows(DataAccessException.class,
+				() -> synchronizeDeclared(true, false, plain));
+
+		Assertions.assertFalse(ex.getMessage().contains("was dropped"), ex.getMessage());
+		Assertions.assertEquals(before, builtAt(obsolete.getName()), "the obsolete index was dropped and built again");
+		Assertions.assertEquals(Set.of("_id_", "by_hand", obsolete.getName()), realIndexNames());
+	}
+
+	@Test
+	public void testDeclaredIndexBlocksAndAnEquivalentObsoleteIndexIsLeftAlone() throws Exception {
+		// Two entities on the collection: one declares 'label', the other declares it again under another name.
+		IndexRegistry.clear();
+		IndexRegistry.declare(IndexModelRedeclared.class, IndexSpec.asc("label").unique());
+		engine(IndexModelEngineChanged.class, IndexModelRedeclared.class).synchronize();
+		Assertions.assertTrue(realIndexNames().contains("kar_label_1"), realIndexNames().toString());
+		IndexRegistry.clear();
+		IndexRegistry.declare(IndexModelRedeclared.class, IndexSpec.asc("label").name("second"));
+		final String obsoleteName = IndexSpec.asc("label").unique().getName();
+		final Date before = builtAt(obsoleteName);
+
+		// 'kar_label_1' is declared and kept: it is what refuses 'kar_second', and it must stay.
+		final DataAccessException ex = Assertions.assertThrows(DataAccessException.class,
+				() -> engine(IndexModelEngineChanged.class, IndexModelRedeclared.class).synchronize());
+
+		Assertions.assertFalse(ex.getMessage().contains("was dropped"), ex.getMessage());
+		Assertions.assertEquals(before, builtAt(obsoleteName), "the obsolete index was dropped and built again");
+		Assertions.assertTrue(realIndexNames().contains("kar_label_1"));
+		Assertions.assertTrue(realIndexNames().contains(IndexSpec.asc("label").unique().getName()));
+	}
+
+	@Test
+	public void testObsoleteIndexOnAnotherPartialFilterIsNotDroppedEarly() throws Exception {
+		final IndexSpec obsolete = obsoleteUniquePartial();
+		synchronizeDeclared(obsolete);
+		collection().insertOne(new Document("reference", "same"));
+		collection().insertOne(new Document("reference", "same"));
+
+		// 'kar_label_1' is created next to the obsolete index (MongoDB accepts both); the second declaration fails.
+		final DataAccessException ex = Assertions.assertThrows(DataAccessException.class,
+				() -> synchronizeDeclared(IndexSpec.asc("label"), IndexSpec.asc("reference").unique()));
+
+		Assertions.assertFalse(ex.getMessage().contains("was dropped"), ex.getMessage());
+		Assertions.assertEquals(Set.of("_id_", "kar_label_1", obsolete.getName()), realIndexNames());
+	}
+
+	@Test
+	public void testNothingIsDroppedWhenAnIndexOnTheKeysIsWrittenAnotherWay() throws Exception {
+		// MongoDB sees 'by_hand' and the declaration as the same index (a partial filter written another way),
+		// the engine does not: it cannot tell which index MongoDB refuses on, so it drops nothing.
+		final IndexSpec obsolete = IndexSpec.asc("label").unique().partialFilter("{\"reference\": \"x\"}");
+		synchronizeDeclared(true, false, obsolete);
+		collection().createIndex(new Document("label", 1), new IndexOptions().name("by_hand")
+				.partialFilterExpression(new Document("reference", new Document("$eq", "x"))));
+		final IndexSpec declared = IndexSpec.asc("label").partialFilter("{\"reference\": \"x\"}");
+		final Date before = builtAt(obsolete.getName());
+
+		final DataAccessException ex = Assertions.assertThrows(DataAccessException.class,
+				() -> synchronizeDeclared(true, false, declared));
+
+		// MongoDB's own refusal, with nothing added by a drop or a rebuild.
+		Assertions.assertTrue(ex.getMessage().contains("IndexOptionsConflict"), ex.getMessage());
+		Assertions.assertFalse(ex.getMessage().contains("dropped"), ex.getMessage());
+		Assertions.assertFalse(ex.getMessage().contains("ebuilt"), ex.getMessage());
+		Assertions.assertEquals(Set.of("_id_", "by_hand", obsolete.getName()), realIndexNames());
+		Assertions.assertEquals(before, builtAt(obsolete.getName()), "the unique index was dropped and built again");
+	}
+
+	@Test
+	public void testNothingIsDroppedWhenAnotherObsoleteIndexOnTheKeysHasAnotherPartialFilter() throws Exception {
+		// Two obsolete indexes on 'createdOn': a TTL one that MongoDB will refuse next to the declared TTL, and a
+		// plain one on another partial filter, which may or may not be the one in the way: in doubt, nothing goes.
+		final IndexSpec ttl = IndexSpec.asc("createdOn").expireAfterSeconds(60);
+		final IndexSpec partial = IndexSpec.asc("createdOn").unique().partialFilter("{\"reference\": \"x\"}");
+		synchronizeDeclared(ttl, partial);
+		final Date before = builtAt(ttl.getName());
+
+		final DataAccessException ex = Assertions.assertThrows(DataAccessException.class,
+				() -> synchronizeDeclared(IndexSpec.asc("createdOn").expireAfterSeconds(3600)));
+
+		Assertions.assertTrue(ex.getMessage().contains("IndexOptionsConflict"), ex.getMessage());
+		Assertions.assertEquals(Set.of("_id_", ttl.getName(), partial.getName()), realIndexNames());
+		Assertions.assertEquals(before, builtAt(ttl.getName()), "the TTL index was dropped and built again");
+	}
+
+	@Test
+	public void testPlanDoesNotCallAnIndexOnAnotherPartialFilterReplaced() throws Exception {
+		synchronizeDeclared(obsoleteUniquePartial());
+		IndexRegistry.clear();
+		IndexRegistry.declare(IndexModelRedeclared.class, IndexSpec.asc("label"));
+
+		final IndexPlan plan = engine(IndexModelRedeclared.class).plan();
+
+		final String detail = plan.of(IndexAction.Kind.DROP).get(0).detail();
+		Assertions.assertFalse(detail.contains("replaced by"), detail);
+	}
+
+	/**
+	 * The old index is unique and sparse (documents without 'reference' are not indexed), the new one is
+	 * unique and not sparse: two documents without the field make the new one impossible to build.
+	 */
+	private static void insertTwoDocumentsWithoutReference() {
+		collection().insertOne(new Document("label", "a"));
+		collection().insertOne(new Document("label", "b"));
+	}
+
+	@Test
+	public void testBuildFailingOnDuplicatesLeavesTheOldIndexWhenMongoDbAcceptsBoth() throws Exception {
+		final IndexSpec old = IndexSpec.asc("reference").name("first").unique().sparse();
+		final IndexSpec wanted = IndexSpec.asc("reference").name("second").unique();
+		synchronizeDeclared(old);
+		insertTwoDocumentsWithoutReference();
+
+		final DataAccessException ex = Assertions.assertThrows(DataAccessException.class,
+				() -> synchronizeDeclared(wanted));
+
+		Assertions.assertNotNull(ex.getCause(), "the cause of MongoDB must be kept");
+		Assertions.assertTrue(ex.getMessage().contains("kar_second"), ex.getMessage());
+		// MongoDB took the two indexes side by side: nothing was dropped, so nothing is said to be.
+		Assertions.assertFalse(ex.getMessage().contains("was dropped"), ex.getMessage());
+		Assertions.assertEquals(Set.of("_id_", "kar_first"), realIndexNames());
+	}
+
+	/** An index under the managed name of a unique declaration, but not unique: replaced in place, dropped first. */
+	private static IndexSpec plantNonUniqueIndexUnderTheUniqueName() {
+		final IndexSpec unique = IndexSpec.asc("reference").unique();
+		collection().createIndex(new Document("reference", 1),
+				new com.mongodb.client.model.IndexOptions().name(unique.getName()));
+		collection().insertOne(new Document("reference", "same"));
+		collection().insertOne(new Document("reference", "same"));
+		return unique;
+	}
+
+	@Test
+	public void testFailureAfterTheDropSaysTheOldIndexIsGone() throws Exception {
+		final IndexSpec unique = plantNonUniqueIndexUnderTheUniqueName();
+
+		final DataAccessException ex = Assertions.assertThrows(DataAccessException.class,
+				() -> synchronizeDeclared(unique));
+
+		Assertions.assertTrue(ex.getMessage().contains("was dropped"), ex.getMessage());
+		Assertions.assertTrue(ex.getMessage().contains(unique.getName()), ex.getMessage());
+		Assertions.assertTrue(ex.getMessage().contains("could not be built"), ex.getMessage());
+		Assertions.assertTrue(ex.getMessage().contains("does not hold it any more"), ex.getMessage());
+		Assertions.assertFalse(ex.getMessage().contains("unknown"), ex.getMessage());
+		Assertions.assertNotNull(ex.getCause(), "the cause of MongoDB must be kept");
+		// The state is told, not hidden: the old index is gone and the new one does not exist.
+		Assertions.assertEquals(Set.of("_id_"), realIndexNames());
+	}
+
+	@Test
+	public void testFailureAfterTheDropIsReportedWhenNotFailingFast() throws Exception {
+		final IndexSpec unique = plantNonUniqueIndexUnderTheUniqueName();
+
+		final IndexReport report = synchronizeDeclared(false, true, unique);
+
+		Assertions.assertFalse(report.isSuccess());
+		Assertions.assertTrue(report.failures().get(COLLECTION).contains("was dropped"));
+		Assertions.assertEquals(List.of(unique.getName()), report.dropped().get(COLLECTION));
+		Assertions.assertNull(report.created().get(COLLECTION));
+		// Not cached as in sync: the next run tries again.
+		Assertions.assertTrue(synchronizeDeclared(false, true, unique).skippedCollections().isEmpty());
+	}
+
+	/** The report is keyed by collection: a second failure on a collection is added to the first, not written over it. */
+	@Test
+	public void testTwoFailuresOnTheSameCollectionAreBothInTheReport() throws Exception {
+		final IndexSpec uniqueReference = IndexSpec.asc("reference").unique();
+		final IndexSpec uniqueLabel = IndexSpec.asc("label").unique();
+		collection().insertOne(new Document("reference", "same").append("label", "same"));
+		collection().insertOne(new Document("reference", "same").append("label", "same"));
+
+		final IndexReport report = synchronizeDeclared(false, true, uniqueReference, uniqueLabel);
+
+		Assertions.assertEquals(1, report.failures().size());
+		final String failure = report.failures().get(COLLECTION);
+		Assertions.assertTrue(failure.contains(uniqueReference.getName()), failure);
+		Assertions.assertTrue(failure.contains(uniqueLabel.getName()), failure);
 	}
 
 	// ========== cache ==========

@@ -79,6 +79,52 @@
 - `MigrationException` a un constructeur `(String message, Throwable cause)`, et `MigrationEngine` y passe l'exception
   d'origine (connexion, `getNumberOfStep`, lecture, insertion et mise à jour de l'historique, étape qui échoue) : `getCause()` n'est
   plus `null`. Les messages ne changent pas.
+- `IndexEngine.synchronize()` (CHANGEMENT DE COMPORTEMENT) ne bloque plus le démarrage quand un index déclaré garde les
+  mêmes clés qu'un index existant mais change de nom (`@Index(name = ...)` renommé) ou de délai TTL
+  (`expireAfterSeconds`) ; sur un serveur qui refuse aussi un changement de `unique` ou de `sparse` à côté de l'ancien
+  index (un MongoDB récent l'accepte), ces changements sont traités de même. Avant, la création venait avant la
+  suppression de l'ancien index ; MongoDB la refusait (erreur 85 `IndexOptionsConflict`) et `failFast` (vrai par défaut)
+  arrêtait le démarrage. Les applications contournaient cela par une migration qui supprimait l'ancien index avant le
+  passage de l'`IndexEngine` ; ces migrations restent valables mais ne sont plus nécessaires pour ce cas.
+- Règle appliquée par le moteur (la sienne, pas l'équivalence de MongoDB) : l'ordre ne change que si MongoDB refuse la
+  création (erreur 85). Le moteur regarde alors tous les index existants de mêmes clés (ordre et sens) et de même
+  collation que l'index déclaré, quel que soit leur filtre partiel : MongoDB lit les filtres comme des expressions
+  (`{a: 1}` et `{a: {$eq: 1}}` sont un même index pour lui), le moteur les compare comme écrits. Si l'un d'eux n'est pas
+  un index que ce passage allait supprimer de toute façon (index étranger conservé par `setDropUnmanaged(false)`, index
+  déclaré et conservé, `_id_`), ou s'il a un autre filtre partiel que l'index déclaré, rien n'est supprimé : la création
+  échoue avec l'erreur de MongoDB, comme avant. Sinon ce sont tous des index obsolètes de même filtre, supprimés un à un,
+  chacun suivi d'une nouvelle tentative de création. `_id_` n'est jamais touché.
+- Conséquence visible : entre la suppression de l'ancien index et la fin de la construction du nouveau, la collection
+  n'a pas cet index. La fenêtre est la construction de ce seul index, qui peut durer des minutes sur une grande
+  collection ; un index `unique` n'impose pas l'unicité pendant ce temps, et des doublons écrits entre-temps peuvent
+  faire échouer la construction. Après une suppression de ce genre, tout échec (construction du nouvel index, deuxième
+  suppression, connexion perdue, exception quelconque) fait reconstruire ce qui a été supprimé, d'après sa définition
+  lue dans `listIndexes`, puis relancer l'erreur d'origine (comme `getCause()` de la `DataAccessException`, ou dans
+  `IndexReport.failures()` avec `setFailFast(false)` ; une entrée par collection, les messages de plusieurs échecs
+  d'une même collection sont joints par ` | `) ; le message dit ce qui a été reconstruit et ce qui ne l'a pas pu.
+  Ce qui arrive vraiment : si le nouvel index échoue sur des doublons, l'ancien est reconstruit sur les données
+  d'aujourd'hui (un ancien index non unique revient ; un ancien index `unique` ne revient que si les données sont encore
+  uniques, sinon il est perdu et le message le dit) ; si la connexion est perdue, si le thread est interrompu, ou si MongoDB répond par une
+  erreur de write concern, un délai dépassé, un changement de primaire ou un autre changement d'état (erreur étiquetée
+  rejouable par le driver), le moteur ne sait pas ce que la collection contient et le message dit que l'état est
+  inconnu : l'ancien index est reconstruit si possible, mais après une interruption ou une connexion perdue il peut rester
+  absent jusqu'au prochain démarrage, qui planifie d'après ce qu'il trouve (le drapeau d'interruption du thread est
+  conservé) ; l'exception d'une reconstruction qui échoue est ajoutée en `suppressed` à l'erreur d'origine, et une `Error`
+  déclenche la même reconstruction avant de se propager ; si le processus meurt entre la suppression et la
+  fin de la construction, rien n'est reconstruit et le prochain démarrage crée l'index manquant. Un `REPLACE` (même nom,
+  autre définition) supprime toujours l'index avant de le recréer, et ne reconstruit rien si la création échoue : le
+  message dit que l'ancien index a disparu. Le comportement de `failFast` ne change pas, sauf que ces chemins existent
+  maintenant là où le démarrage s'arrêtait avant toute suppression. Pour éviter la fenêtre, créer le nouvel index à la
+  main avant le déploiement.
+- Le bail du verrou de `KAR_index` dure 120 s et n'est pas renouvelé : une construction plus longue laisse une seconde
+  instance qui démarre entre-temps lancer une synchronisation en même temps. Cela existait avant ; la suppression
+  anticipée le rend sensible.
+- Deux versions d'une application qui déclarent des index différents sur les mêmes clés (déploiement progressif où les
+  anciennes et les nouvelles instances démarrent tour à tour) suppriment et reconstruisent chacune l'index de l'autre à
+  chaque démarrage, au lieu de s'arrêter comme avant. Le WARN sur une collection synchronisée peu avant avec une autre
+  empreinte le signale.
+- `IndexPlan` : le détail d'un `DROP` dit par quel index déclaré il est remplacé quand le moteur le tient pour le même
+  index (mêmes clés, même filtre partiel, même collation).
 
 ## Prochaine version (après v0.54.4) - `RightRoleMapper` : le niveau du rôle compte (CHANGEMENT DE COMPORTEMENT)
 

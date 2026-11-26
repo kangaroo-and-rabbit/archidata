@@ -85,6 +85,67 @@ For every registered collection, the engine compares the declarations with what
 Creations are applied before drops: a crash in the middle leaves the collection over-indexed —
 slow — rather than under-indexed, where queries run without an index at all.
 
+### Same keys, another name or other options
+
+MongoDB refuses to hold two equivalent indexes: the same keys under another name (`@Index(name = ...)`
+renamed, a hand-made index on a declared key), or a TTL index whose delay changes (error 85,
+`IndexOptionsConflict`). Whether a change of `unique` or `sparse` is accepted next to the old index
+depends on the server version (a recent MongoDB accepts both), and an index on the same keys with
+another collation is another index. The engine does not guess: it creates the declared index first,
+and **only if MongoDB refuses it** (error 85) drops obsolete indexes, right before trying again. It
+drops only when it is sure that this removes the conflict; in doubt it drops nothing and MongoDB's
+error stands, as it did before. The rule, as coded:
+
+- it looks at **every** existing index with the same keys (order and directions) and the same
+  collation as the declared index, whatever its partial filter: MongoDB reads partial filters as
+  expressions (`{a: 1}` and `{a: {$eq: 1}}` are one index to it), the engine compares them as
+  written, so it cannot tell from a different filter that an index is not the one refused;
+- if **any** of them is not an index this run was going to drop anyway (a foreign index kept by
+  `setDropUnmanaged(false)`, an index that is declared and kept, `_id_`), or has another partial filter
+  than the declared one, **nothing is dropped**: the creation fails with MongoDB's error, and the
+  index has to be dropped by hand or the declaration changed;
+- otherwise all of them are obsolete indexes with the declared filter (obsolete `kar_*` index, or
+  foreign index when `setDropUnmanaged(true)`), and they are dropped one at a time, each followed by a
+  new attempt, never all the drops first. Nothing else is dropped.
+
+While the new index is being built, the collection does not hold the old one: the window is the build
+of that one index, which can take minutes on a large collection. A unique index does not enforce
+unicity during that time, and duplicates written meanwhile can make the build fail. Once an index has
+been dropped this way, **anything** that then fails (the build of the new index, a second drop, a
+lost connection, any exception) makes the engine rebuild what it dropped, from the definition
+`listIndexes` gave, and rethrow the original error (or record it with `setFailFast(false)`); the
+message says what was rebuilt and what could not be, and the exception of a rebuild that failed is
+added to the original one as suppressed. What really happens then:
+
+- the new index fails on duplicated data: the old index is rebuilt over the data as it is now. A
+  non-unique old index is back; an old **unique** index is back only if the data is still unique, and
+  if duplicates arrived in the window it is lost, and the message says "COULD NOT be rebuilt" and
+  that the collection no longer holds it;
+- the connection is lost, the thread is interrupted, or the answer is a write concern error, a timeout
+  of the server, a step-down or any other state change (not primary, node recovering, shutdown, or an
+  error the driver labels retryable): the engine cannot tell what the collection holds (the build may
+  have completed or go on), and the message says the state is unknown. The old index is rebuilt when
+  it can be, but after an interruption or a lost connection it may stay gone until the next start,
+  which plans from what it finds. Only a plain refusal by the server (duplicate key, bad options...)
+  is taken as "the new index does not exist". The interrupt flag of the thread is kept for the caller;
+  an `Error` (out of memory...) gets the same rebuild, best effort, before it propagates, and it is not
+  recorded in the report;
+- the process dies between the drop and the end of the build: nothing can be rebuilt, the next start
+  creates the missing index.
+
+A `REPLACE` (the same name with another definition) has always dropped the index before creating it;
+when that creation fails, nothing is rebuilt and the message says the old index is gone. To avoid the
+window altogether, create the new index by hand before the deployment.
+
+The lock of the `KAR_index` collection has a lease of 120 s that is not renewed: a build longer than
+that lets a second instance that starts meanwhile run a synchronization at the same time. That
+predates this behaviour, but the early drop makes it matter.
+
+Two versions of an application that declare different indexes on the same keys (a rolling deployment
+where the old and the new instances start in turn) each drop and rebuild the other's index at every
+start, instead of stopping as they used to. The warning about a collection synchronized shortly
+before with another fingerprint tells it is happening.
+
 ### Reviewing before applying
 
 On a large collection, creating an index is not free. `plan()` computes the whole difference
@@ -102,6 +163,7 @@ user:
     CREATE kar_companyId_1_createdAt_-1 {"companyId": 1, "createdAt": -1}  <- missing
     REPLACE kar_email_1_3f2a91bc {"email": 1}                              <- definition changed
     DROP kar_oldField_1                                                    <- not declared any more
+    DROP kar_label_1                                                       <- not declared any more, replaced by kar_label_1_5e0f38db on the same keys
 ```
 
 `plan()` always reads the real state of the database, cache or not.
@@ -148,7 +210,9 @@ which is what makes the change be applied instead of leaving a stale index behin
 By default, the first index that cannot be created stops the synchronization and propagates a
 `DataAccessException` — a unique index rejected by duplicated data is a problem to fix, not to log
 while the server starts anyway. `setFailFast(false)` collects the failures in the `IndexReport`
-instead, and keeps going.
+instead, and keeps going. `IndexReport.failures()` has one entry per collection: when several indexes of
+a collection fail, their messages are joined with ` | `. When the index had been dropped to make room for the one that fails (see
+"Same keys, another name or other options"), the message says so.
 
 ## The `KAR_index` collection
 
