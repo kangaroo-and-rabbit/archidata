@@ -645,6 +645,7 @@ public class DataAccess {
 	 * @param id        Unique identifier (e.g., ObjectId)
 	 * @param options   Optional query options
 	 * @return Number of entities soft deleted (typically 0 or 1)
+	 * @throws org.atriasoft.archidata.exception.DataAccessException if the class has no field marked {@code @DataDeleted} (nothing is written then)
 	 * @throws Exception if soft deletion fails
 	 */
 	public static <ID_TYPE> long deleteSoftById(final Class<?> clazz, final ID_TYPE id, final QueryOption... options)
@@ -665,6 +666,7 @@ public class DataAccess {
 	 * @param clazz   Entity class
 	 * @param options Query options (Condition required)
 	 * @return Number of entities soft deleted
+	 * @throws org.atriasoft.archidata.exception.DataAccessException if the class has no field marked {@code @DataDeleted} (nothing is written then)
 	 * @throws Exception if soft deletion fails
 	 * @see #deleteSoftById(Class, Object, QueryOption...)
 	 */

@@ -182,6 +182,11 @@ da.deleteSoftById(Article.class, articleId);  // sets deleted = true
 da.deleteHardById(Article.class, articleId);  // removes from MongoDB
 ```
 
+`deleteSoft` and `deleteSoftById` need a `@DataDeleted` field on the class. On a class without one they throw a
+`DataAccessException` (the class has no field marked `@DataDeleted`, `deleteHard` is the call for it) **before
+anything is written**: the cascades and the link removals of the relations have not run. `delete` and `deleteById`
+are not concerned: they already choose the hard delete for such a class.
+
 ### Restore
 
 Undo a soft delete (the model needs a `@DataDeleted` field):

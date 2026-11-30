@@ -2479,6 +2479,7 @@ public final class DBAccessMongo implements Closeable {
 	 * @param id        The unique identifier of the entity to soft delete
 	 * @param option    Optional query options
 	 * @return Number of entities soft deleted (typically 0 or 1)
+	 * @throws DataAccessException if the class has no field marked {@code @DataDeleted} (nothing is written then)
 	 * @throws Exception if soft delete operation fails
 	 */
 	public <ID_TYPE> long deleteSoftById(final Class<?> clazz, final ID_TYPE id, final QueryOption... option)
@@ -2507,6 +2508,7 @@ public final class DBAccessMongo implements Closeable {
 	 * @param clazz  The class of the entity
 	 * @param option Query options including conditions (required)
 	 * @return Number of entities soft deleted
+	 * @throws DataAccessException if the class has no field marked {@code @DataDeleted} (nothing is written then)
 	 * @throws Exception if soft delete operation fails or no conditions provided
 	 */
 	public long deleteSoft(final Class<?> clazz, final QueryOption... option) throws Exception {
@@ -2515,6 +2517,12 @@ public final class DBAccessMongo implements Closeable {
 		final DbClassModel model = DbClassModel.of(clazz);
 		final String collectionName = model.getTableName(options);
 		final String deletedFieldName = model.getDeletedFieldName();
+		if (deletedFieldName == null) {
+			// Before anything is written: the relation side effects of actionOnDelete (cascades, link removal) would
+			// have run before the update failed.
+			throw new DataAccessException("The class " + clazz.getCanonicalName()
+					+ " has no field marked @DataDeleted: a soft delete is impossible, use deleteHard for it");
+		}
 		final MongoCollection<Document> collection = this.db.getDatabase().getCollection(collectionName);
 		final Bson filters = matchAllIfNull(condition.getFilter(collectionName, options, deletedFieldName));
 		QueryStatistics.record(collectionName, Operation.DELETE_SOFT, condition.getFilter(), null,

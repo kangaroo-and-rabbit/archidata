@@ -138,6 +138,13 @@
   elle s'applique comme son parent. Un code qui passait une sous-classe en comptant sur son oubli voit son filtre
   appliqué ; une sous-classe de `FilterValue` ou `FilterOmit` combinée avec une autre option du même type est refusée
   (« une seule par requête »). Aucune sous-classe d'option n'existe dans archidata ni dans les applications.
+- `deleteSoft(clazz, ...)` et `deleteSoftById(clazz, id, ...)` sur une classe sans champ `@DataDeleted` (CHANGEMENT DE
+  COMPORTEMENT) lèvent une `DataAccessException` qui nomme la classe et dit d'utiliser `deleteHard`, avant tout effet.
+  Avant, l'encodeur BSON levait une `IllegalArgumentException` (« name can not be null ») après que les effets de bord
+  des relations (cascades de suppression, retrait des liens chez les documents liés) avaient été exécutés : les
+  documents liés étaient déjà modifiés alors que la suppression échouait. `delete` et `deleteById` ne changent pas :
+  ils choisissent déjà la suppression physique pour une classe sans `@DataDeleted`. `restore` et `restoreById`
+  levaient déjà cette `DataAccessException` avant toute écriture.
 
 ## Prochaine version (après v0.54.4) - Journal des changements : recouvrement de 2 minutes par défaut (CHANGEMENT DE COMPORTEMENT)
 
