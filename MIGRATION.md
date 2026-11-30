@@ -181,6 +181,29 @@
   `NONE`, `READ` ou `WRITE` à `generateRights` obtient donc moins de droits ; un code qui ne passe que des rôles à
   `READ_WRITE` ne change pas.
 
+## Prochaine version (après v0.54.4) - OpenAPI : les verbes `@ARCHIVE`, `@RESTORE` et `@CALL` ne s'écrasent plus (CHANGEMENT DE COMPORTEMENT)
+
+- La spécification OpenAPI 3.0.3 écrit ces verbes dans la case du verbe standard qu'ils remplacent (`ARCHIVE` : `delete`,
+  `RESTORE` : `patch`, `CALL` : `post`). Quand un `@DELETE`, un `@PATCH` ou un `@POST` du même chemin occupait déjà cette
+  case, l'une des deux opérations disparaissait, selon l'ordre alphabétique des noms de méthode (par exemple le `@PATCH`
+  perdu au profit du `@RESTORE`). Maintenant, l'opération standard garde sa case et l'opération du verbe archidata est
+  écrite dans l'objet `x-custom-methods` de l'élément de chemin, indexée par le verbe réel (`ARCHIVE`, `RESTORE`,
+  `CALL`). Le mélange d'un verbe standard et d'un verbe archidata sur un même chemin ne perd donc plus d'opération.
+  Seul cas où une opération reste absente : trois opérations du même verbe archidata sur un même chemin (par exemple
+  trois `@ARCHIVE` qui ne diffèrent que par `@Consumes`). Les deux premières sont gardées (case standard, puis
+  `x-custom-methods`), la troisième est laissée de côté et une erreur est écrite dans le log avec son `operationId`.
+  Deux opérations STANDARD de même verbe et même chemin, qui ne diffèrent que par `@Consumes`, s'écrasent toujours (la
+  dernière reste), sans log : comportement existant, non traité ici.
+- Toute opération d'un verbe archidata porte maintenant `x-http-method` avec son verbe HTTP réel (`ARCHIVE`, `RESTORE`,
+  `CALL`), à la fin de l'opération. Un verbe archidata seul sur son chemin reste dans la case du verbe standard
+  (`delete`, `patch`, `post`) : un client générique l'appelle donc avec le verbe standard, comme avant ; pour appeler la
+  route archidata, lire `x-http-method`. Les clients TypeScript et Python générés par archidata envoient déjà le
+  verbe réel.
+- Un chemin qui avait un `@DELETE` et un `@ARCHIVE` (ou `@PATCH` et `@RESTORE`, `@POST` et `@CALL`) change donc : la case
+  standard contient l'opération standard, l'autre est dans `x-custom-methods`. Un client généré à partir de la
+  spécification voit cette fonction réapparaître (ou ne plus être celle de l'autre verbe). Le reste du document est
+  identique ; les générateurs TypeScript, Python, DOT et Draw.io ne changent pas.
+
 ## Prochaine version (après v0.54.4) - Clients générés : correctifs (CHANGEMENT DE COMPORTEMENT)
 
 À la régénération du client, relire le diff des fichiers générés.

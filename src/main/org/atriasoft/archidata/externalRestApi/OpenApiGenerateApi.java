@@ -27,6 +27,8 @@ import org.atriasoft.archidata.externalRestApi.model.ClassObjectModel.FieldPrope
 import org.atriasoft.archidata.externalRestApi.model.ParameterClassModelList;
 import org.atriasoft.archidata.externalRestApi.model.RestTypeRequest;
 import org.bson.types.ObjectId;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -36,8 +38,18 @@ import com.fasterxml.jackson.databind.SerializationFeature;
  *
  * <p>This generator is independent of the Swagger library — it builds a plain
  * {@code Map<String, Object>} tree that is serialized to JSON via Jackson.
+ *
+ * <p>The archidata HTTP verbs ({@code ARCHIVE}, {@code RESTORE}, {@code CALL}) are not in the closed list of methods of
+ * an OpenAPI 3.0 path item: see {@code doc/openapi_generation.md}.
  */
 public class OpenApiGenerateApi {
+	/** Logger instance. */
+	private static final Logger LOGGER = LoggerFactory.getLogger(OpenApiGenerateApi.class);
+	/** Extension of a path item holding the operations of an archidata verb whose standard slot is taken. */
+	private static final String EXTENSION_CUSTOM_METHODS = "x-custom-methods";
+	/** Extension of an operation of an archidata verb: the real HTTP method of the route. */
+	private static final String EXTENSION_HTTP_METHOD = "x-http-method";
+
 	private OpenApiGenerateApi() {
 		// Utility class
 	}
@@ -123,9 +135,33 @@ public class OpenApiGenerateApi {
 		return operationIds;
 	}
 
+	/**
+	 * Builds the {@code paths} object.
+	 *
+	 * <p>An OpenAPI 3.0 path item has a closed list of methods: the archidata verbs ({@code ARCHIVE}, {@code RESTORE},
+	 * {@code CALL}) are written on the slot of the standard verb they stand for ({@code delete}, {@code patch},
+	 * {@code post}) and carry {@code x-http-method} with their real HTTP method. When a standard operation of the same
+	 * path already uses that slot, it keeps it (a standard client then calls the right route) and the archidata
+	 * operation goes to {@code x-custom-methods} of the path item, an object keyed by the real HTTP method. The only
+	 * operation left out is an archidata operation whose verb is already taken both in its slot and in
+	 * {@code x-custom-methods} of the same path (a third operation of one verb): the first two are kept, the third is
+	 * logged with an error naming its {@code operationId}. Two standard operations with the same verb and path (they
+	 * differ by {@code @Consumes} only) still overwrite each other without a log: that is the earlier behaviour, not
+	 * addressed here.
+	 */
 	private static Map<String, Object> buildPaths(final AnalyzeApi api) {
 		final Map<String, Object> paths = new LinkedHashMap<>();
 		final Map<ApiModel, String> operationIds = buildOperationIds(api);
+		// The slots taken by a standard verb, whatever the order the methods are visited in.
+		final Set<String> standardSlots = new HashSet<>();
+		for (final ApiGroupModel group : api.getAllApi()) {
+			for (final ApiModel endpoint : group.interfaces) {
+				if (!isCustomVerb(endpoint.restTypeRequest)) {
+					standardSlots.add(ApiNaming.normalizePath(endpoint.restEndPoint) + " "
+							+ toHttpMethod(endpoint.restTypeRequest));
+				}
+			}
+		}
 		for (final ApiGroupModel group : api.getAllApi()) {
 			for (final ApiModel endpoint : group.interfaces) {
 				final String path = ApiNaming.normalizePath(endpoint.restEndPoint);
@@ -136,7 +172,30 @@ public class OpenApiGenerateApi {
 					paths.put(path, pathItem);
 				}
 				final String httpMethod = toHttpMethod(endpoint.restTypeRequest);
-				pathItem.put(httpMethod, buildOperation(endpoint, group.name, operationIds.get(endpoint)));
+				final Map<String, Object> operation = buildOperation(endpoint, group.name, operationIds.get(endpoint));
+				if (!isCustomVerb(endpoint.restTypeRequest)) {
+					pathItem.put(httpMethod, operation);
+					continue;
+				}
+				operation.put(EXTENSION_HTTP_METHOD, endpoint.restTypeRequest.name());
+				if (!standardSlots.contains(path + " " + httpMethod) && !pathItem.containsKey(httpMethod)) {
+					pathItem.put(httpMethod, operation);
+					continue;
+				}
+				@SuppressWarnings("unchecked")
+				Map<String, Object> customMethods = (Map<String, Object>) pathItem.get(EXTENSION_CUSTOM_METHODS);
+				if (customMethods == null) {
+					customMethods = new LinkedHashMap<>();
+					pathItem.put(EXTENSION_CUSTOM_METHODS, customMethods);
+				}
+				final Object already = customMethods.putIfAbsent(endpoint.restTypeRequest.name(), operation);
+				if (already != null) {
+					LOGGER.error(
+							"OpenAPI: the operation {} ({} {}) is NOT in the specification: the operation {} already holds"
+									+ " this method of this path",
+							operation.get("operationId"), endpoint.restTypeRequest.name(), path,
+							((Map<?, ?>) already).get("operationId"));
+				}
 			}
 		}
 		return paths;
@@ -843,6 +902,7 @@ public class OpenApiGenerateApi {
 
 	// ========== HELPERS ==========
 
+	/** The slot of a path item for an HTTP method: the archidata verbs take the one of the standard verb they stand for. */
 	private static String toHttpMethod(final RestTypeRequest restType) {
 		return switch (restType) {
 			case GET -> "get";
@@ -854,6 +914,12 @@ public class OpenApiGenerateApi {
 			case RESTORE -> "patch"; // RESTORE maps to PATCH in OpenAPI
 			case CALL -> "post"; // CALL maps to POST in OpenAPI
 		};
+	}
+
+	/** Whether the HTTP method is one of the archidata verbs, which OpenAPI 3.0 has no slot for. */
+	private static boolean isCustomVerb(final RestTypeRequest restType) {
+		return restType == RestTypeRequest.ARCHIVE || restType == RestTypeRequest.RESTORE
+				|| restType == RestTypeRequest.CALL;
 	}
 
 	private static String getSchemaName(final ClassModel model) {

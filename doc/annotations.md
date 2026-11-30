@@ -526,7 +526,8 @@ public Pagination<Foo> list(@PaginationContext final PaginationContext page) { .
 
 `@ARCHIVE`, `@RESTORE`, `@CALL` (package `annotation.method`, meta-annotated with `@HttpMethod`),
 on a method. The resource answers the verbs `ARCHIVE`, `RESTORE`, `CALL`; the generators emit the
-matching client calls. No attribute.
+matching client calls. No attribute. In the OpenAPI specification they are written on the slot of a standard verb
+with `x-http-method` ([HTTP verbs of archidata](openapi_generation.md#http-verbs-of-archidata)).
 
 ### @DataAccessSingleConnection
 
