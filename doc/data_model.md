@@ -418,6 +418,19 @@ This is bounded: at most `RelationExpansion.getMaxDepth()` nested levels (5 by d
 chain (a cycle `A -> B -> A`, or a self-reference) is read again without expanding its relations.
 Beyond these limits the relation field is left `null`.
 
+A relation field declared with the target entity is for reading only. An insert, a full update, or a partial update
+that names it, with a value in it (an empty list included), throws a `DataAccessException` that names the class
+and the field, before anything is written: the generic codec would have stored an embedded copy of the entity in
+place of its key, and the links of the remote documents would not have followed. Write the relation through a
+model whose field is typed by the key (same collection: `@Field` on the entity-typed field names the stored field).
+A `null` value there is not an error and writes nothing: the stored key (and the links) stay as they are, so
+a document read through the expanding model and written back with the field emptied does not lose its relation.
+To clear a relation, write `null` (or an empty list) through the key-typed model.
+
+A model may carry the key and the expanded view of a relation on one stored name (two fields with the same `@Field`):
+the key field is the one written, the expanded one never writes and is not refused. `insertMultiple` is not
+transactional: the elements before a refused one stay inserted ("before anything is written" holds per element).
+
 ### @ManyToOneDoc
 
 The child stores a reference to the parent. When the child is created/deleted/updated, the parent's list is automatically maintained.

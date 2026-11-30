@@ -145,6 +145,21 @@
   documents liés étaient déjà modifiés alors que la suppression échouait. `delete` et `deleteById` ne changent pas :
   ils choisissent déjà la suppression physique pour une classe sans `@DataDeleted`. `restore` et `restoreById`
   levaient déjà cette `DataAccessException` avant toute écriture.
+- Un champ de relation déclaré avec l'entité cible (`@ManyToOneDoc`, `@OneToManyDoc`, `@ManyToManyDoc` typés par
+  l'entité, ou une `List` d'entités, pour étendre la relation en lecture) n'est plus écrit (CHANGEMENT DE COMPORTEMENT) :
+  un `insert`, un `updateById` complet ou un `update` partiel qui le nomme, avec une valeur dedans (liste vide comprise),
+  lève une `DataAccessException` qui nomme la classe et le champ et dit d'écrire par un modèle typé par la clé, avant toute
+  écriture. Avant, le codec générique stockait une copie embarquée de l'entité à la place de sa clé ; les liens des
+  documents distants n'étaient pas suivis (mise à jour : aucun lien ajouté ni retiré, sans erreur) ou l'`insert` levait
+  une `ProtectedFieldEncodingException` après avoir écrit le document (copie embarquée restée en base) ; et le document
+  stocké devenait illisible (« Cannot cast org.bson.Document to org.bson.types.ObjectId ») pour toute lecture ou
+  mise à jour suivante d'un `@ManyToOneDoc`. Une valeur `null` dans ce champ n'est pas une erreur et n'écrit plus rien : avant,
+  un `updateById` complet effaçait la clé stockée (`$unset`) sans retirer les liens des documents distants ; maintenant la
+  clé et les liens restent. Les lectures (expansion) ne changent pas. Pour supprimer la relation, écrire `null` (ou une liste
+  vide) par un modèle typé par la clé. Aucune application ne déclare de champ de relation typé par l'entité.
+  « Avant toute écriture » vaut par élément : `insertMultiple` n'est pas transactionnel, les éléments précédant celui qui est
+  refusé restent insérés. Un modèle qui porte la clé et la vue étendue d'une relation sous un même nom stocké (deux champs
+  de même `@Field`) reste valide : le champ clé est écrit, le champ étendu n'écrit jamais et n'est pas refusé.
 
 ## Prochaine version (après v0.54.4) - Journal des changements : recouvrement de 2 minutes par défaut (CHANGEMENT DE COMPORTEMENT)
 

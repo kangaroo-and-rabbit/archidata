@@ -25,6 +25,7 @@ import org.atriasoft.archidata.dataAccess.addOn.AddOnManyToManyDoc;
 import org.atriasoft.archidata.dataAccess.addOn.AddOnManyToOneDoc;
 import org.atriasoft.archidata.dataAccess.addOn.AddOnOneToManyDoc;
 import org.atriasoft.archidata.dataAccess.addOn.DataAccessAddOn;
+import org.atriasoft.archidata.dataAccess.model.AddOnFieldContext;
 import org.atriasoft.archidata.dataAccess.model.DbClassModel;
 import org.atriasoft.archidata.dataAccess.model.DbFieldAction;
 import org.atriasoft.archidata.dataAccess.model.DbPropertyDescriptor;
@@ -469,6 +470,12 @@ public final class DBAccessMongo implements Closeable {
 	 * <p>
 	 * Each entity is inserted individually and returned with its generated ID.
 	 * The order of insertion is maintained in the returned list.
+	 * </p>
+	 *
+	 * <p>
+	 * The call is not transactional: when an element fails (for example an element that holds a value in a relation
+	 * field declared with the target entity, which is refused before it is written), the elements before it stay
+	 * inserted and the following ones are not. "Nothing is written" holds per element.
 	 * </p>
 	 *
 	 * <p>
@@ -1193,6 +1200,7 @@ public final class DBAccessMongo implements Closeable {
 		final boolean directdata = options.exist(DirectData.class);
 		final boolean directPrimaryKey = options.exist(DirectPrimaryKey.class);
 		final DbClassModel model = DbClassModel.of(clazz);
+		refuseExpandedRelationValues(clazz, model, data, null, null, false, null);
 
 		final String collectionName = model.getTableName(options);
 		Object uniqueId = null;
@@ -1213,6 +1221,9 @@ public final class DBAccessMongo implements Closeable {
 		}
 		final List<LazyGetter> asyncActions = new ArrayList<>();
 		for (final DbPropertyDescriptor desc : model.getAsyncInsertFields()) {
+			if (isExpandedRelation(desc)) {
+				continue;
+			}
 			final Object fieldValue = desc.getProperty().getValue(data);
 			desc.getAddOn().asyncInsert(this, clazz, uniqueId, desc, fieldValue, asyncActions, options);
 		}
@@ -1281,7 +1292,9 @@ public final class DBAccessMongo implements Closeable {
 					break;
 				}
 				case ADDON: {
-					if (!desc.canInsert()) {
+					if (!desc.canInsert() || isExpandedRelation(desc)) {
+						// An expanded relation field never writes: its value is null, or another field of the model
+						// holds the key under the same stored name.
 						break;
 					}
 					desc.getAddOn().insertData(this, desc, data, options, docSet, docUnSet);
@@ -1484,6 +1497,7 @@ public final class DBAccessMongo implements Closeable {
 		final FilterOmit filterOmitKey = optionalFilterOmitForUpdate(queryOptions);
 
 		final DbClassModel model = DbClassModel.of(clazz);
+		refuseExpandedRelationValues(clazz, model, data, queryOptions, filterKey, forceReadOnlyField, filterOmitKey);
 		final List<LazyGetter> asyncActions = new ArrayList<>();
 
 		final Object previousData = readPreviousDataIfNeeded(model, clazz, condition, queryOptions);
@@ -1516,6 +1530,85 @@ public final class DBAccessMongo implements Closeable {
 			LOGGER.error("Error in update: {}", ex.getMessage(), ex);
 			throw ex;
 		}
+	}
+
+	/**
+	 * Refuses the write of a value in a relation field declared with the target entity.
+	 *
+	 * <p>Such a field ({@code @ManyToOneDoc}, {@code @OneToManyDoc} or {@code @ManyToManyDoc} typed by the target
+	 * entity, or a {@code List} of it) only expands the relation on read: the stored value is the key. A value
+	 * written there would be stored as an embedded copy of the entity, and the link of the remote documents would
+	 * not follow. A {@code null} value is not an error: such a field is left alone (see
+	 * {@link #isExpandedRelation(DbPropertyDescriptor)}). Called before anything is written.
+	 *
+	 * @param clazz              the entity class
+	 * @param model              the model of the entity
+	 * @param data               the entity holding the values
+	 * @param updateOptions      the options of an update, {@code null} for an insert (every field is written)
+	 * @param filterKey          the fields an update writes (ignored for an insert)
+	 * @param forceReadOnlyField {@code true} when the update carries {@link ForceReadOnlyField}
+	 * @param filterOmitKey      the fields an update leaves out, may be {@code null}
+	 * @throws DataAccessException if a field written holds a value
+	 * @throws IntrospectionException if a value cannot be read
+	 */
+	private static void refuseExpandedRelationValues(
+			final Class<?> clazz,
+			final DbClassModel model,
+			final Object data,
+			final QueryOptions updateOptions,
+			final FilterValue filterKey,
+			final boolean forceReadOnlyField,
+			final FilterOmit filterOmitKey) throws DataAccessException, IntrospectionException {
+		for (final DbPropertyDescriptor desc : model.getAddonFields()) {
+			if (!isExpandedRelation(desc) || isShadowedByAnotherField(model, desc)) {
+				continue;
+			}
+			if (updateOptions != null && !isFieldWrittenByUpdate(desc, desc.getFieldName(updateOptions), filterKey,
+					filterOmitKey, forceReadOnlyField)) {
+				continue;
+			}
+			if (desc.getProperty().getValue(data) != null) {
+				final String fieldName = desc.getProperty().getName();
+				throw new DataAccessException("The field '" + fieldName + "' of the class " + clazz.getCanonicalName()
+						+ " is a relation declared with the target entity "
+						+ desc.getAddonContext().getTargetEntity().getCanonicalName()
+						+ ": it expands the relation on read and cannot be written. Write the relation through a model"
+						+ " whose field is typed by the key (ObjectId, Long or UUID, or a List of them); a null value"
+						+ " leaves the stored key alone.");
+			}
+		}
+	}
+
+	/**
+	 * Tells whether a field is a relation declared with the target entity itself (to expand it on read), rather
+	 * than with its key.
+	 *
+	 * @param desc the field
+	 * @return {@code true} for an entity-typed {@code @ManyToOneDoc}, {@code @OneToManyDoc} or
+	 *         {@code @ManyToManyDoc} field
+	 */
+	private static boolean isExpandedRelation(final DbPropertyDescriptor desc) {
+		final AddOnFieldContext ctx = desc.getAddonContext();
+		return desc.getAction() == DbFieldAction.ADDON && ctx != null && ctx.isEntityReference();
+	}
+
+	/**
+	 * Tells whether another field of the model, not an expanded relation, is stored under the same name as this one:
+	 * a model may carry the key and the expanded view of a relation on one stored field. The key field is then the
+	 * one that is written, the expanded one never writes (see {@link #isExpandedRelation(DbPropertyDescriptor)}), so
+	 * it is not refused.
+	 *
+	 * @param model the model of the entity
+	 * @param desc  the expanded relation field
+	 * @return {@code true} if a key (or regular) field shares its stored name
+	 */
+	private static boolean isShadowedByAnotherField(final DbClassModel model, final DbPropertyDescriptor desc) {
+		for (final DbPropertyDescriptor other : model.getAllFields()) {
+			if (other != desc && other.getDbFieldName().equals(desc.getDbFieldName()) && !isExpandedRelation(other)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -1666,6 +1759,12 @@ public final class DBAccessMongo implements Closeable {
 			final FieldName fieldName = desc.getFieldName(queryOptions);
 			// Apply filter/omit logic
 			if (!isFieldWrittenByUpdate(desc, fieldName, filterKey, filterOmitKey, forceReadOnlyField)) {
+				continue;
+			}
+			if (isExpandedRelation(desc)) {
+				// Its value is null here (a value was refused), or another field of the model holds the key under the
+				// same stored name: a field that only expands is left alone, so that the stored key is not erased
+				// without the links of the remote documents following.
 				continue;
 			}
 			if (desc.isAsyncUpdate()) {

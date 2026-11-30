@@ -187,6 +187,10 @@ The key of a relation field must be an `ObjectId`, a `Long` or a `UUID` (a `List
 (for example a `String` key) is rejected when the model is analysed, with an error naming the
 class and the field, instead of being silently ignored.
 
+A field declared with the target entity is for reading: writing a value in it (insert, full update, or partial update
+naming it) throws a `DataAccessException` before anything is written; `null` leaves the stored key alone. Write the
+relation through a model typed by the key. See [Data model](data_model.md#relationship-annotations).
+
 ### @ManyToOneDoc
 
 | Attribute | Default | Meaning |

@@ -16,6 +16,12 @@ import java.lang.annotation.Target;
  * {@link org.atriasoft.archidata.annotation.checker.CheckForeignKey} alone.
  *
  * <p>
+ * The annotated field is typed by the key of the target ({@code ObjectId}, {@code Long} or {@code UUID}), or by
+ * the target entity itself to expand the relation on read. An expanded field cannot be written: an insert or an update
+ * that writes a value in it throws a {@code DataAccessException} before anything is stored (write the relation through
+ * a model typed by the key); a {@code null} value leaves the stored key alone.
+ *
+ * <p>
  * Example:
  * <pre>{@code
  * public class ClassWithParent {

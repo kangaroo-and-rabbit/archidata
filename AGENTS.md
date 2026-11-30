@@ -175,7 +175,9 @@ Each point was checked against the code; the doc page gives the details.
   run `IndexEngine.addClass(...)` + `synchronize()` at startup. See `doc/indexes.md`.
 - **`updateById` without `FilterValue` writes every editable field, `null` included** (a null
   field is `$unset`, unless it has an `@InitValue`), **except** the `@DataNotRead` and
-  `@DataEncrypt` fields: those are written only when a `FilterValue` names them. The same holds
+  `@DataEncrypt` fields: those are written only when a `FilterValue` names them, and a relation field
+  declared with the target entity (expanded on read): skipped when `null` (the stored key stays), refused when it holds
+  a value; clear a relation through the key-typed model. The same holds
   inside embedded objects: an embedded object holding such fields is written sub-field by sub-field
   in dot notation (`credentials.user`; the object set to `null` is `$unset`), and a `List`/`Set`/`Map`
   of such objects is **not written** by a full update (name it in a `FilterValue`). Pass
@@ -238,7 +240,9 @@ Each point was checked against the code; the doc page gives the details.
 - **Relation keys**: the key of a `@ManyToOneDoc`, `@OneToManyDoc` or `@ManyToManyDoc` field is an
   `ObjectId`, a `Long` or a `UUID` (a `List` of them on the collection side), or the target
   entity itself to expand it. Any other type (`String`...) is rejected with an error naming the
-  class and the field when the model is analysed. See `doc/data_model.md`.
+  class and the field when the model is analysed. An entity-typed field is read-only: an insert or an update that
+  writes a value in it (an empty list included) throws a `DataAccessException` before anything is written, `null`
+  is skipped (the stored key stays); write the relation through a key-typed model. See `doc/data_model.md`.
 - **An embedded object is written by its declared type**, at any depth (insert, full and partial
   update): a subclass instance stores only the fields of the declared class (one WARN per field and
   class names the dropped fields, never their values). A persisted field declared `Object`, as an

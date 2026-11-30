@@ -98,7 +98,9 @@ da.updateById(updatedArticle, articleId);
 ```
 
 Without `FilterValue`, `updateById` writes every editable field (`FilterValue.getEditableFieldsNames`),
-and a `null` value removes the field (`$unset`, unless it has an `@InitValue`). The editable fields
+and a `null` value removes the field (`$unset`, unless it has an `@InitValue`), except for a relation field declared with the
+target entity (to expand it on read): it is skipped when `null` (the stored key and the links stay; clear a relation through a
+model typed by the key) and refused when it holds a value (see [Relationship Annotations](data_model.md#relationship-annotations)). The editable fields
 exclude the system-managed ones (primary key, timestamps, deleted marker), the `@ApiReadOnly` ones
 (see [ForceReadOnlyField](#forcereadonlyfield)) and the **protected** ones: `@DataNotRead` and
 `@DataEncrypt`. A standard read leaves a protected field `null` (not projected, or not decrypted), so a
