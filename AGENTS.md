@@ -112,12 +112,18 @@ Enforced by `CheckStyle.xml` and `Formatter.xml` at the root:
 [FIX] (externalRestApi) describe Pagination<T> in the OpenAPI specification
 [DOC] (dataStreamEvent) Merge the three change stream pages into one, checked against the code
 [DEV-OPS] (dependabot) Bump org.slf4j:jul-to-slf4j
+[STYLE] Add a CheckStyle rule on the order of the modifiers
+[API,FEAT] Replace the two read-only annotations by a single one
 [RELEASE] Release v0.50.2
 [VERSION] update dev tag version
 ```
 
-Types seen in the history: `FEAT`, `FIX`, `DOC`, `DEV-OPS`, `RELEASE`, `VERSION`. One subject
-per commit; no AI attribution line.
+Types accepted by the CI (`.github/workflows/check-title.yml`, the reference): `API`, `DEV-OPS`, `DOC`,
+`FEAT`, `FIX`, `FIX-CI` (a correction that makes a failing CI build again) and `STYLE` (the style tools,
+the checker and their rules). `API` marks an incompatible change of the public API: alone, or in front
+of another type as `[API,FEAT]` / `[API,FIX]` (`API` always first). `RELEASE` and `VERSION` are the
+commits of the release process. The message only uses the characters `A-Z a-z 0-9 : , . ' - ! / _` and
+spaces. One subject per commit; no AI attribution line.
 
 ## Documentation rules
 
