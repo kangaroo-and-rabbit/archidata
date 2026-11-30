@@ -40,11 +40,20 @@ public class LinkRepairTools {
 	/**
 	 * Repair bidirectional links for a given class and field.
 	 *
+	 * <p>A link is removed as broken only when the document it points to is really gone: a soft-deleted document
+	 * (and one marked {@code @DataAsyncHardDeleted}, which stays until {@code CleanupTools} removes it) counts as
+	 * existing, whatever the two flags (it comes back on a restore, which must find its links). The flags
+	 * only select the documents that are <em>walked</em>, that is checked and repaired: a soft-deleted document that
+	 * is not walked is left as it is (its own links are neither added nor removed), and the links that point to it
+	 * are kept.
+	 *
 	 * @param <T>                  The entity type
 	 * @param clazz                The source class containing the annotated field
 	 * @param fieldName            The Java property name of the relationship field
-	 * @param includeDeletedSource If true, also scan soft-deleted source documents
-	 * @param includeDeletedRemote If true, also update links on soft-deleted remote documents
+	 * @param includeDeletedSource If true, also walk the soft-deleted source documents (their links are checked and
+	 *                             repaired); if false they are not touched, but they still count as existing
+	 * @param includeDeletedRemote If true, also walk the soft-deleted remote documents (their links are checked and
+	 *                             repaired); if false they are not touched, but they still count as existing
 	 * @return A {@link RepairReport} summarizing what was found and fixed
 	 * @throws Exception if any DB operation fails
 	 */
@@ -121,6 +130,10 @@ public class LinkRepairTools {
 					report.incrementLinksChecked();
 					// Check if remote document exists
 					final Object remoteDoc = getByIdWithDeleted(remoteClass, remoteId, includeDeletedRemote);
+					if (remoteDoc == null && !includeDeletedRemote && existsIncludingDeleted(remoteClass, remoteId)) {
+						// Soft-deleted remote that is not walked: it exists, the link is kept and the remote is left as it is
+						continue;
+					}
 					if (remoteDoc == null) {
 						// Remote doesn't exist => mark for removal
 						toRemove.add(remoteId);
@@ -162,6 +175,11 @@ public class LinkRepairTools {
 				final List<Object> toRemoveFromRemote = new ArrayList<>();
 				for (final Object sourceId : remoteCollection) {
 					report.incrementLinksChecked();
+					if (!sourcePkSet.contains(sourceId) && !includeDeletedSource
+							&& existsIncludingDeleted(clazz, sourceId)) {
+						// Soft-deleted source that is not walked: it exists, the reverse link is kept
+						continue;
+					}
 					if (!sourcePkSet.contains(sourceId)) {
 						// Source doesn't exist => mark for removal
 						toRemoveFromRemote.add(sourceId);
@@ -238,6 +256,10 @@ public class LinkRepairTools {
 				for (final Object childId : childIdCollection) {
 					report.incrementLinksChecked();
 					final Object childDoc = getByIdWithDeleted(remoteClass, childId, includeDeletedRemote);
+					if (childDoc == null && !includeDeletedRemote && existsIncludingDeleted(remoteClass, childId)) {
+						// Soft-deleted child that is not walked: it exists, the link is kept and the child is left as it is
+						continue;
+					}
 					if (childDoc == null) {
 						// Child doesn't exist => remove from parent list
 						toRemove.add(childId);
@@ -275,6 +297,11 @@ public class LinkRepairTools {
 					continue;
 				}
 				report.incrementLinksChecked();
+				if (!parentPkSet.contains(childParentValue) && !includeDeletedSource
+						&& existsIncludingDeleted(clazz, childParentValue)) {
+					// Soft-deleted parent that is not walked: it exists, the parent of the child is kept
+					continue;
+				}
 				if (!parentPkSet.contains(childParentValue)) {
 					// Parent doesn't exist => set child's parent to null
 					MongoLinkManager.setField(db, remoteClass, childPk, remoteFieldColumn, null);
@@ -344,6 +371,10 @@ public class LinkRepairTools {
 				}
 				report.incrementLinksChecked();
 				final Object parentDoc = getByIdWithDeleted(remoteClass, parentId, includeDeletedRemote);
+				if (parentDoc == null && !includeDeletedRemote && existsIncludingDeleted(remoteClass, parentId)) {
+					// Soft-deleted parent that is not walked: it exists, the parent of the child is kept
+					continue;
+				}
 				if (parentDoc == null) {
 					// Parent doesn't exist => set child's parent to null
 					MongoLinkManager.setField(db, clazz, childPk, localFieldColumn, null);
@@ -379,6 +410,11 @@ public class LinkRepairTools {
 				final List<Object> toRemove = new ArrayList<>();
 				for (final Object childId : childIdCollection) {
 					report.incrementLinksChecked();
+					if (!childPkSet.contains(childId) && !includeDeletedSource
+							&& existsIncludingDeleted(clazz, childId)) {
+						// Soft-deleted child that is not walked: it exists, its link in the parent is kept
+						continue;
+					}
 					if (!childPkSet.contains(childId)) {
 						// Child doesn't exist => mark for removal
 						toRemove.add(childId);
@@ -427,6 +463,27 @@ public class LinkRepairTools {
 			return DataAccess.getById(clazz, id, new AccessDeletedItems());
 		}
 		return DataAccess.getById(clazz, id);
+	}
+
+	/**
+	 * Tells whether a document exists, a soft-deleted one (and a {@code @DataAsyncHardDeleted} one, which stays until
+	 * {@code CleanupTools} removes it) included.
+	 *
+	 * <p>A soft-deleted document still exists (it comes back on a restore): a link to it is not broken, whatever
+	 * the flags of the repair, which only select the documents that are walked. The check is a count on the primary
+	 * key ({@link DataAccess#existsById}), the entity is not loaded. An id that is {@code null}, or whose class is not
+	 * the primary key type of the target (a stored embedded document, for example), designates no document: it is
+	 * missing, without a lookup (the lookup would throw).
+	 */
+	private static boolean existsIncludingDeleted(final Class<?> clazz, final Object id) throws Exception {
+		if (id == null) {
+			return false;
+		}
+		final Class<?> pkType = DbClassModel.of(clazz).getPrimaryKey().getProperty().getType();
+		if (pkType != id.getClass()) {
+			return false;
+		}
+		return DataAccess.existsById(clazz, id, new AccessDeletedItems());
 	}
 
 	private static boolean collectionContains(final Object value, final Object target) {

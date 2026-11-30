@@ -507,6 +507,20 @@ public class Course extends OIDGenericDataSoftDelete {
 }
 ```
 
+### Repairing the links
+
+`LinkRepairTools.repairLinks(clazz, field, includeDeletedSource, includeDeletedRemote)` checks the two sides of a
+`@ManyToOneDoc`, `@OneToManyDoc` or `@ManyToManyDoc` relation (simultaneous commits can leave them inconsistent): it
+removes a link whose target is gone, adds a missing reverse link, and fixes a reverse link that points elsewhere. The
+returned `RepairReport` counts what was done.
+
+A **soft-deleted document counts as existing**, whatever the two flags: it comes back on a restore, which must find
+its links, so a link is removed as broken only when the document it points to is really gone. A document marked `@DataAsyncHardDeleted` counts as existing too, until `CleanupTools` removes it. The check is a count on the primary key (no entity is loaded); a `null` id, or an id that is not of the primary key type of the target (a stored embedded document, say), designates no document and its link is removed. The flags only select
+the documents that are **walked**, that is checked and repaired: with `includeDeletedSource` (the class of `clazz`)
+or `includeDeletedRemote` (the target class) at `false`, the soft-deleted documents of that side are not touched (their
+own links are neither added nor removed) and the links that point to them are kept; at `true`, they are walked like
+the others.
+
 ### @CheckForeignKey
 
 Validates that a referenced ObjectId actually exists in the target collection:

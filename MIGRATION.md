@@ -160,6 +160,17 @@
   « Avant toute écriture » vaut par élément : `insertMultiple` n'est pas transactionnel, les éléments précédant celui qui est
   refusé restent insérés. Un modèle qui porte la clé et la vue étendue d'une relation sous un même nom stocké (deux champs
   de même `@Field`) reste valide : le champ clé est écrit, le champ étendu n'écrit jamais et n'est pas refusé.
+- `LinkRepairTools.repairLinks` (CHANGEMENT DE COMPORTEMENT) : un document supprimé en douceur (`@DataDeleted`) compte comme
+  existant, quels que soient `includeDeletedSource` et `includeDeletedRemote`. Avant, avec le drapeau à `false`, un lien
+  vers un document supprimé en douceur était jugé cassé et retiré (liste de la source, parent du fils mis à `null`, liste
+  du parent), si bien qu'une restauration ultérieure du document ne retrouvait plus son lien. Maintenant un lien n'est
+  retiré que si l'autre côté a vraiment disparu. Les deux drapeaux gardent leur sens pour les documents parcourus : à
+  `false`, les documents supprimés en douceur de ce côté ne sont pas parcourus ni modifiés (leurs propres liens ne sont
+  ni ajoutés ni retirés) ; à `true`, ils sont parcourus comme les autres. Un code qui comptait sur le retrait des liens
+  vers les documents supprimés en douceur doit passer par `deleteHard`, ou retirer le lien lui-même. Aucune application ne
+  l'appelle. Un document marqué `@DataAsyncHardDeleted` compte aussi comme existant, jusqu'à ce que `CleanupTools` le retire. Un
+  identifiant `null`, ou d'un autre type que la clé primaire de la cible (un document embarqué stocké), ne désigne aucun
+  document : son lien est retiré, comme avant, sans interrogation de la base.
 
 ## Prochaine version (après v0.54.4) - Journal des changements : recouvrement de 2 minutes par défaut (CHANGEMENT DE COMPORTEMENT)
 
