@@ -67,8 +67,14 @@ public final class ApiModel {
 	public List<String> consumes = new ArrayList<>();
 	/** The list of produced media types for this endpoint. */
 	public List<String> produces = new ArrayList<>();
-	/** Security roles: empty list means {@code @PermitAll}, non-empty means {@code @RolesAllowed}, {@code null} means no annotation or {@code @DenyAll}. */
+	/**
+	 * Security roles: empty list means {@code @PermitAll}, non-empty means {@code @RolesAllowed}, {@code null} means no
+	 * annotation or {@code @DenyAll}. The annotations of the class are the fallback of the ones of the method, which
+	 * {@code AuthenticationFilter} does not do: see {@link #accessRule}, which the OpenAPI generator reads.
+	 */
 	public List<String> securityRoles;
+	/** Who can call this endpoint, as {@code AuthenticationFilter} decides it (annotations of the method only). */
+	public ApiAccessRule accessRule;
 
 	private void updateReturnTypes(final Method method, final ModelGroup previousModel) throws Exception {
 		// get return type from the user specification:
@@ -180,6 +186,7 @@ public final class ApiModel {
 		LOGGER.trace("    [{}] {} => {}/{}", baseRestEndPoint, this.name, this.restEndPoint);
 		this.needGenerateProgress = ApiTool.apiAnnotationTypeScriptProgress(method);
 		this.securityRoles = ApiTool.apiAnnotationGetSecurityRoles(clazz, method);
+		this.accessRule = ApiTool.apiAnnotationGetAccessRule(method);
 
 		updateReturnTypes(method, previousModel);
 		LOGGER.trace("         return: {}", this.returnTypes.size());

@@ -129,6 +129,7 @@ public class TestOpenApiGeneration {
 	@Produces({ MediaType.APPLICATION_JSON })
 	public static class SearchResource {
 		@GET
+		@PermitAll
 		@ApiDoc(description = "Search items by query")
 		public List<Item> search(@QueryParam("q") final String query, @QueryParam("limit") final Integer limit) {
 			return null;
@@ -537,7 +538,7 @@ public class TestOpenApiGeneration {
 		final List<String> adminRoles = (List<String>) postSecurity.get(0).get("bearerAuth");
 		Assertions.assertTrue(adminRoles.contains("ADMIN"));
 
-		// PUT (RolesAllowed ADMIN, USER) should require bearerAuth with both roles
+		// PUT (RolesAllowed ADMIN, USER): any one of the roles is enough, so one requirement per role
 		@SuppressWarnings("unchecked")
 		final Map<String, Object> securedIdPath = (Map<String, Object>) paths.get("/secured/{id}");
 		@SuppressWarnings("unchecked")
@@ -547,8 +548,9 @@ public class TestOpenApiGeneration {
 		Assertions.assertNotNull(putSecurity);
 		@SuppressWarnings("unchecked")
 		final List<String> multiRoles = (List<String>) putSecurity.get(0).get("bearerAuth");
-		Assertions.assertTrue(multiRoles.contains("ADMIN"));
-		Assertions.assertTrue(multiRoles.contains("USER"));
+		Assertions.assertEquals(2, putSecurity.size());
+		Assertions.assertEquals(List.of("ADMIN"), multiRoles);
+		Assertions.assertEquals(List.of("USER"), putSecurity.get(1).get("bearerAuth"));
 	}
 
 	// -- ValidGroup test model/resource --
@@ -704,7 +706,7 @@ public class TestOpenApiGeneration {
 	}
 
 	@Test
-	public void testNoSecuritySchemeWhenNoSecuredEndpoints() throws Exception {
+	public void testNoSecuritySchemeWhenEveryEndpointIsPublic() throws Exception {
 		final AnalyzeApi api = new AnalyzeApi();
 		api.addAllApi(List.of(SearchResource.class));
 
@@ -713,6 +715,6 @@ public class TestOpenApiGeneration {
 		@SuppressWarnings("unchecked")
 		final Map<String, Object> components = (Map<String, Object>) spec.get("components");
 		Assertions.assertNull(components.get("securitySchemes"),
-				"Should not have securitySchemes when no secured endpoints");
+				"Should not have securitySchemes when every endpoint is public");
 	}
 }

@@ -181,6 +181,52 @@
   `NONE`, `READ` ou `WRITE` à `generateRights` obtient donc moins de droits ; un code qui ne passe que des rôles à
   `READ_WRITE` ne change pas.
 
+## Prochaine version (après v0.54.4) - OpenAPI : le `security` des opérations suit `AuthenticationFilter` (CHANGEMENT DE COMPORTEMENT)
+
+Le générateur suppose que l'application enregistre `AuthenticationFilter` (il ne peut pas le savoir) et décrit ce que le
+filtre fait, qui ne lit que les annotations de la méthode (ou de la méthode de son interface), jamais celles de la
+classe, teste `@DenyAll` avant `@PermitAll`, et refuse en 403 une méthode sans `@PermitAll`, `@RolesAllowed` ni
+`@RightAllowed`.
+
+- Une méthode sans `@PermitAll`, `@RolesAllowed` ni `@RightAllowed`, ou avec `@DenyAll`, n'avait ni `security` ni ligne
+  `**Access:**` : la spécification la disait ouverte alors que le filtre répond 403. Elle a maintenant
+  `security: [{"bearerAuth": []}]` (elle n'est pas publique), `x-access: denied` (le marqueur lisible par une machine d'une
+  route que personne ne peut appeler) et une ligne `**Access:** Refused to everyone...`. Un client
+  généré à partir de la spécification qui lisait l'absence de `security` comme « public » envoie désormais un jeton ; la
+  route reste refusée par le serveur.
+- `@RightAllowed` était ignoré. Il apparaît maintenant dans les portées de `bearerAuth` sous la forme
+  `right:<nom>:<accès>` (`right:articles:READ`), après le rôle, et dans la ligne `**Access:**` (`Requires right:
+  articles (READ)`, ou `Requires role(s): ADMIN and right: articles (WRITE)`). Une méthode qui n'a que `@RightAllowed`
+  n'avait aucun `security`.
+- **Plusieurs rôles : une exigence par rôle.** Le filtre accepte N'IMPORTE LAQUELLE des rôles de `@RolesAllowed`, et le droit
+  en plus s'il y en a un. Dans OpenAPI, les portées d'une même exigence sont toutes nécessaires et les exigences d'une
+  liste `security` sont des alternatives. `@RolesAllowed({"A", "B"})` donnait `[{"bearerAuth": ["A", "B"]}]` (qui se lit
+  « A et B ») ; c'est maintenant `[{"bearerAuth": ["A"]}, {"bearerAuth": ["B"]}]`, et avec un droit
+  `[{"bearerAuth": ["A", "right:x:READ"]}, {"bearerAuth": ["B", "right:x:READ"]}]` ; un droit seul reste une exigence. La
+  sortie d'une route à plusieurs rôles change donc même si elle n'a pas de `@RightAllowed` ; une route à un seul rôle ne
+  change pas. La ligne `**Access:**` dit `Requires any of the role(s): A, B` pour plusieurs rôles.
+- Des portées non vides sur un schéma `http` bearer s'écartent d'OpenAPI 3.0.3 (le tableau devrait être vide) : le
+  générateur le faisait déjà pour les rôles et le fait maintenant pour les droits ; la ligne `**Access:**` de la
+  description est la source lisible.
+- `@RolesAllowed({})` (sans aucun rôle) sortait publique (`security: []`, `Public`) alors que le filtre répond 401 sans jeton
+  et 403 avec n'importe quel jeton : il sort maintenant `security: [{"bearerAuth": []}]`, `x-access: denied` et la ligne
+  `Nobody can call it: ...`.
+- Les annotations de la classe (`@PermitAll`, `@RolesAllowed`, `@DenyAll` sur la classe de ressource) ne comptent plus :
+  avant, une méthode sans annotation sous un `@PermitAll` de classe était publique dans la spécification (le filtre
+  répondait 403), et sous un `@RolesAllowed` de classe elle exigeait ces rôles. Annotez la méthode, c'est ce que le
+  filtre lit. Si les deux annotations `@DenyAll` et `@PermitAll` sont sur la méthode, `@DenyAll` gagne (comme dans le
+  filtre) ; avant, `@PermitAll` gagnait.
+- `@PermitTokenInURI` ajoute `x-token-in-uri: true` à l'opération et une phrase à sa description (le jeton peut aussi être
+  envoyé dans les paramètres de requête `Authorization` et `ApiKey`).
+- `components/securitySchemes/bearerAuth` est déclaré dès qu'une opération n'est pas publique (avant : dès qu'une
+  opération avait un `@RolesAllowed` non vide). Une spécification dont toutes les opérations sont `@PermitAll` n'en a pas,
+  comme avant.
+- Les réponses ne changent pas : le générateur ne documente que la réponse `200`. Les opérations `@PermitAll` et
+  `@RolesAllowed` à un seul rôle portées par la méthode ont la même sortie qu'avant (hors `x-token-in-uri`) ; celles à
+  plusieurs rôles changent (une exigence par rôle). Les générateurs TypeScript, Python, DOT et Draw.io ne
+  lisent pas ces informations. Public : `ApiModel.accessRule` (`ApiAccessRule`) donne la règle du filtre ;
+  `ApiModel.securityRoles` garde son sens.
+
 ## Prochaine version (après v0.54.4) - OpenAPI : les verbes `@ARCHIVE`, `@RESTORE` et `@CALL` ne s'écrasent plus (CHANGEMENT DE COMPORTEMENT)
 
 - La spécification OpenAPI 3.0.3 écrit ces verbes dans la case du verbe standard qu'ils remplacent (`ARCHIVE` : `delete`,

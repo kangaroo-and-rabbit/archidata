@@ -131,55 +131,61 @@ public class TestOpenApiGenerationWire {
 
 	@Test
 	public void testReadOperationWithHeaderAndQueryList() throws Exception {
-		Assertions.assertEquals("""
-				{
-				  "tags" : [ "SHELF" ],
-				  "operationId" : "ShelfResource_get",
-				  "summary" : "Read a shelf",
-				  "description" : "Read a shelf",
-				  "parameters" : [ {
-				    "name" : "oid",
-				    "in" : "path",
-				    "required" : true,
-				    "schema" : {
-				      "type" : "string",
-				      "format" : "objectid",
-				      "description" : "MongoDB ObjectId (24 hex characters)",
-				      "pattern" : "^[a-fA-F0-9]{24}$",
-				      "example" : "507f1f77bcf86cd799439011"
-				    }
-				  }, {
-				    "name" : "status",
-				    "in" : "query",
-				    "required" : false,
-				    "schema" : {
-				      "type" : "array",
-				      "items" : {
-				        "$ref" : "#/components/schemas/ItemStatus"
-				      }
-				    }
-				  }, {
-				    "name" : "X-Trace",
-				    "in" : "header",
-				    "required" : false,
-				    "schema" : {
-				      "type" : "string"
-				    }
-				  } ],
-				  "responses" : {
-				    "200" : {
-				      "description" : "Successful operation",
-				      "content" : {
-				        "application/json" : {
-				          "schema" : {
-				            "$ref" : "#/components/schemas/Shelf"
-				          }
-				        }
-				      }
-				    }
-				  }
-				}
-				""", node("paths", "/shelves/{oid}", "get"));
+		Assertions.assertEquals(
+				"""
+						{
+						  "tags" : [ "SHELF" ],
+						  "operationId" : "ShelfResource_get",
+						  "summary" : "Read a shelf",
+						  "description" : "Read a shelf\\n\\n**Access:** Refused to everyone: the method has none of `@PermitAll`, `@RolesAllowed` and `@RightAllowed`, so the authentication filter answers 403 whatever the token",
+						  "parameters" : [ {
+						    "name" : "oid",
+						    "in" : "path",
+						    "required" : true,
+						    "schema" : {
+						      "type" : "string",
+						      "format" : "objectid",
+						      "description" : "MongoDB ObjectId (24 hex characters)",
+						      "pattern" : "^[a-fA-F0-9]{24}$",
+						      "example" : "507f1f77bcf86cd799439011"
+						    }
+						  }, {
+						    "name" : "status",
+						    "in" : "query",
+						    "required" : false,
+						    "schema" : {
+						      "type" : "array",
+						      "items" : {
+						        "$ref" : "#/components/schemas/ItemStatus"
+						      }
+						    }
+						  }, {
+						    "name" : "X-Trace",
+						    "in" : "header",
+						    "required" : false,
+						    "schema" : {
+						      "type" : "string"
+						    }
+						  } ],
+						  "responses" : {
+						    "200" : {
+						      "description" : "Successful operation",
+						      "content" : {
+						        "application/json" : {
+						          "schema" : {
+						            "$ref" : "#/components/schemas/Shelf"
+						          }
+						        }
+						      }
+						    }
+						  },
+						  "security" : [ {
+						    "bearerAuth" : [ ]
+						  } ],
+						  "x-access" : "denied"
+						}
+						""",
+				node("paths", "/shelves/{oid}", "get"));
 	}
 
 	@Test
@@ -253,6 +259,7 @@ public class TestOpenApiGenerationWire {
 				{
 				  "tags" : [ "ShelfResource" ],
 				  "operationId" : "ShelfResource_page",
+				  "description" : "**Access:** Refused to everyone: the method has none of `@PermitAll`, `@RolesAllowed` and `@RightAllowed`, so the authentication filter answers 403 whatever the token",
 				  "parameters" : [ {
 				    "name" : "X-Pagination-Offset",
 				    "in" : "header",
@@ -301,7 +308,11 @@ public class TestOpenApiGenerationWire {
 				        }
 				      }
 				    }
-				  }
+				  },
+				  "security" : [ {
+				    "bearerAuth" : [ ]
+				  } ],
+				  "x-access" : "denied"
 				}
 				""";
 		Assertions.assertEquals(reader.readTree(expected), reader.readTree(node("paths", "/shelves/page", "get")));
@@ -309,47 +320,61 @@ public class TestOpenApiGenerationWire {
 
 	@Test
 	public void testTextAndVoidOperations() throws Exception {
-		Assertions.assertEquals("""
-				{
-				  "tags" : [ "ShelfResource" ],
-				  "operationId" : "ShelfResource_export",
-				  "responses" : {
-				    "200" : {
-				      "description" : "Successful operation",
-				      "content" : {
-				        "text/csv" : {
-				          "schema" : {
-				            "type" : "string"
-				          }
-				        }
-				      }
-				    }
-				  }
-				}
-				""", node("paths", "/shelves/export", "get"));
-		Assertions.assertEquals("""
-				{
-				  "tags" : [ "ShelfResource" ],
-				  "operationId" : "ShelfResource_remove",
-				  "parameters" : [ {
-				    "name" : "oid",
-				    "in" : "path",
-				    "required" : true,
-				    "schema" : {
-				      "type" : "string",
-				      "format" : "objectid",
-				      "description" : "MongoDB ObjectId (24 hex characters)",
-				      "pattern" : "^[a-fA-F0-9]{24}$",
-				      "example" : "507f1f77bcf86cd799439011"
-				    }
-				  } ],
-				  "responses" : {
-				    "200" : {
-				      "description" : "Successful operation"
-				    }
-				  }
-				}
-				""", node("paths", "/shelves/{oid}", "delete"));
+		Assertions.assertEquals(
+				"""
+						{
+						  "tags" : [ "ShelfResource" ],
+						  "operationId" : "ShelfResource_export",
+						  "description" : "**Access:** Refused to everyone: the method has none of `@PermitAll`, `@RolesAllowed` and `@RightAllowed`, so the authentication filter answers 403 whatever the token",
+						  "responses" : {
+						    "200" : {
+						      "description" : "Successful operation",
+						      "content" : {
+						        "text/csv" : {
+						          "schema" : {
+						            "type" : "string"
+						          }
+						        }
+						      }
+						    }
+						  },
+						  "security" : [ {
+						    "bearerAuth" : [ ]
+						  } ],
+						  "x-access" : "denied"
+						}
+						""",
+				node("paths", "/shelves/export", "get"));
+		Assertions.assertEquals(
+				"""
+						{
+						  "tags" : [ "ShelfResource" ],
+						  "operationId" : "ShelfResource_remove",
+						  "description" : "**Access:** Refused to everyone: the method has none of `@PermitAll`, `@RolesAllowed` and `@RightAllowed`, so the authentication filter answers 403 whatever the token",
+						  "parameters" : [ {
+						    "name" : "oid",
+						    "in" : "path",
+						    "required" : true,
+						    "schema" : {
+						      "type" : "string",
+						      "format" : "objectid",
+						      "description" : "MongoDB ObjectId (24 hex characters)",
+						      "pattern" : "^[a-fA-F0-9]{24}$",
+						      "example" : "507f1f77bcf86cd799439011"
+						    }
+						  } ],
+						  "responses" : {
+						    "200" : {
+						      "description" : "Successful operation"
+						    }
+						  },
+						  "security" : [ {
+						    "bearerAuth" : [ ]
+						  } ],
+						  "x-access" : "denied"
+						}
+						""",
+				node("paths", "/shelves/{oid}", "delete"));
 	}
 
 	@Test

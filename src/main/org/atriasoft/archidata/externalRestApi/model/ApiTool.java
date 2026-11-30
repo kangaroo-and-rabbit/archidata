@@ -13,6 +13,8 @@ import org.atriasoft.archidata.annotation.apiGenerator.ApiTypeScriptProgress;
 import org.atriasoft.archidata.annotation.method.ARCHIVE;
 import org.atriasoft.archidata.annotation.method.CALL;
 import org.atriasoft.archidata.annotation.method.RESTORE;
+import org.atriasoft.archidata.annotation.security.PermitTokenInURI;
+import org.atriasoft.archidata.annotation.security.RightAllowed;
 import org.glassfish.jersey.media.multipart.FormDataParam;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -458,7 +460,41 @@ public class ApiTool {
 	}
 
 	/**
+	 * Tells who can call a method, the way {@code AuthenticationFilter} decides it. Only the annotations of the method
+	 * (or of the method of its interface) count, the ones of the class do not: {@code @DenyAll} first, then
+	 * {@code @PermitAll}, then {@code @RolesAllowed} and {@code @RightAllowed}; a method with none of them is refused by
+	 * the filter. {@code @PermitTokenInURI} is read on the method only, as the filter does.
+	 * @param method the method to inspect
+	 * @return the access rule of the method, never {@code null}
+	 * @see ApiAccessRule
+	 */
+	public static ApiAccessRule apiAnnotationGetAccessRule(final Method method) {
+		if (AnnotationTools.methodHasAnnotation(method, DenyAll.class)) {
+			return new ApiAccessRule(ApiAccessRule.Kind.DENIED, List.of(), null, null, false);
+		}
+		if (AnnotationTools.methodHasAnnotation(method, PermitAll.class)) {
+			return new ApiAccessRule(ApiAccessRule.Kind.PUBLIC, List.of(), null, null, false);
+		}
+		final RolesAllowed rolesAllowed = AnnotationTools.getAnnotationIncludingInterfaces(method, RolesAllowed.class);
+		final RightAllowed rightAllowed = AnnotationTools.getAnnotationIncludingInterfaces(method, RightAllowed.class);
+		if (rolesAllowed == null && rightAllowed == null) {
+			return new ApiAccessRule(ApiAccessRule.Kind.UNDECLARED, List.of(), null, null, false);
+		}
+		if (rolesAllowed != null && rolesAllowed.value().length == 0) {
+			// no role can satisfy it: the filter refuses every request that has a token, and the others are 401
+			return new ApiAccessRule(ApiAccessRule.Kind.NO_ROLE, List.of(), null, null, false);
+		}
+		final List<String> roles = rolesAllowed == null ? List.of() : Arrays.asList(rolesAllowed.value());
+		return new ApiAccessRule(ApiAccessRule.Kind.RESTRICTED, roles,
+				rightAllowed == null ? null : rightAllowed.right(), rightAllowed == null ? null : rightAllowed.access(),
+				method.isAnnotationPresent(PermitTokenInURI.class));
+	}
+
+	/**
 	 * Extracts security roles from a method. Checks method-level then class-level annotations.
+	 *
+	 * <p>This is not what {@code AuthenticationFilter} does (it ignores the annotations of the class, and it knows
+	 * {@code @RightAllowed}): the OpenAPI generator reads {@link #apiAnnotationGetAccessRule(Method)}.
 	 * @param clazz the class to use as fallback for class-level annotations
 	 * @param method the method to inspect first
 	 * @return list of role names, empty list for {@code @PermitAll}, {@code null} for {@code @DenyAll} or no annotation

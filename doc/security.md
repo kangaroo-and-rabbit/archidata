@@ -742,6 +742,8 @@ token of a `@PermitTokenInURI` request: exclude the query string from it.
 - **Class-level security annotations**: `AuthenticationFilter` only reads `@RolesAllowed`, `@PermitAll`,
   `@RightAllowed` and `@DenyAll` on the method (or the interface method). A method without one is refused
   with 403, even if its class carries one.
+  The OpenAPI specification follows the same rule, see
+  [Security of the operations](openapi_generation.md#security-of-the-operations).
 - **`MySecurityContext.isSecure()`** reflects the scheme seen by Grizzly: behind a TLS proxy it is false.
 - **`@RightAllowed(access = PartRight.NONE)`** is granted as soon as the right key exists in the token: it
   protects nothing, use `READ` at least.

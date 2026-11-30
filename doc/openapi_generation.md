@@ -170,6 +170,8 @@ The generator produces a standard OpenAPI 3.0.3 document with:
   - `operationId`: always `<Resource>_<method>`, unique in the specification (`_2`, `_3`... for the overloads of one
     resource, ordered by HTTP verb, path and parameter types)
   - Parameters from `@PathParam`, `@QueryParam`, `@HeaderParam`
+  - `security` and an `**Access:**` line in the description, from the access annotations
+    (see [Security of the operations](#security-of-the-operations))
   - Request body for unnamed parameters (POST/PUT body)
   - Multipart support for file uploads
 - **`components/schemas`**: one entry per model class and enum
@@ -178,6 +180,44 @@ The generator produces a standard OpenAPI 3.0.3 document with:
   - `$ref` for cross-references between models
   - Enum values listed as an array of strings, or of integers when the enum has an integer `@JsonValue` method (the schema type follows; without `@JsonValue` Jackson sends the name)
 
+
+Security of the operations
+--------------------------
+
+The generator describes what [`AuthenticationFilter`](security.md) does, and it **assumes the application registers
+it** (it cannot know: the specification is built from the annotations alone). The filter reads only the annotations
+of the method (or of the method of its interface), never the ones of the class, tests `@DenyAll` first and
+`@PermitAll` next, and refuses (403) a method that has none of `@PermitAll`, `@RolesAllowed` and `@RightAllowed`.
+The `security` of an operation follows the same rules:
+
+| Annotations of the method | `security` | `**Access:**` line |
+|---------------------------|------------|--------------------|
+| `@PermitAll` (without `@DenyAll`) | `[]`, explicitly public | `Public (no authentication required)` |
+| `@RolesAllowed("A")` | `[{"bearerAuth": ["A"]}]` | `Requires role(s): A` |
+| `@RolesAllowed({"A", "B"})` | `[{"bearerAuth": ["A"]}, {"bearerAuth": ["B"]}]` | `Requires any of the role(s): A, B` |
+| `@RightAllowed(right = "articles", access = PartRight.READ)` | `[{"bearerAuth": ["right:articles:READ"]}]` | `Requires right: articles (READ)` |
+| `@RolesAllowed("A")` and a right | `[{"bearerAuth": ["A", "right:articles:WRITE"]}]` | `Requires role(s): A and right: articles (WRITE)` |
+| `@RolesAllowed({"A", "B"})` and a right | `[{"bearerAuth": ["A", "right:articles:WRITE"]}, {"bearerAuth": ["B", "right:articles:WRITE"]}]` | `Requires any of the role(s): A, B and right: articles (WRITE)` |
+| `@RolesAllowed({})` (no role) | `[{"bearerAuth": []}]`, `x-access: denied` | `Nobody can call it: ...` (401 without a token, 403 with any token) |
+| `@DenyAll` | `[{"bearerAuth": []}]`, `x-access: denied` | `Refused to everyone (@DenyAll)...` (403 whatever the token) |
+| none of the four | `[{"bearerAuth": []}]`, `x-access: denied` | `Refused to everyone: the method has none of...` (403 whatever the token) |
+
+- The filter accepts **any one** of the roles, and the right too when there is one. In OpenAPI the objects of a
+  `security` list are alternatives, while the scopes of one requirement are all needed: so there is **one requirement
+  per role**, the right (`right:<name>:<access>`) after the role in each, and a single requirement holding the right
+  alone when there is no role.
+- Scopes on an `http` bearer scheme deviate from OpenAPI 3.0.3, where the array should be empty. The generator already
+  did it for the roles and now does it for the rights. A client that needs the rule reads the `**Access:**` line of
+  the description, which is the human-readable source; the scopes are a convenience.
+- A refused operation is not public: it requires the bearer scheme, and carries `x-access: denied`, the
+  machine-readable marker of a route nobody can call (`@DenyAll`, no annotation, or `@RolesAllowed` without a role).
+  The `bearerAuth` scheme is declared in `components/securitySchemes` as soon as one operation is not public.
+- `@PermitTokenInURI` (on the method, and on a route that needs a token) adds `x-token-in-uri: true` to the operation
+  and a sentence to its description: the token can also be sent in the query parameters `Authorization` and `ApiKey`.
+  The scheme describes the `Authorization: Bearer` header only; API keys (`ApiKey`) are not modelled.
+- Annotations of the class (`@PermitAll`, `@RolesAllowed`, `@DenyAll` on the resource class) decide nothing: the
+  filter ignores them, so does the specification.
+- The responses are not changed: the generator documents only the `200` answer, not the `401` and `403` ones.
 
 HTTP verbs of archidata
 -----------------------

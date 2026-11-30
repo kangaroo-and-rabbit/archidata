@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import org.atriasoft.archidata.externalRestApi.model.ApiAccessRule;
 import org.atriasoft.archidata.externalRestApi.model.ApiGroupModel;
 import org.atriasoft.archidata.externalRestApi.model.ApiModel;
 import org.atriasoft.archidata.externalRestApi.model.ClassEnumModel;
@@ -49,6 +50,10 @@ public class OpenApiGenerateApi {
 	private static final String EXTENSION_CUSTOM_METHODS = "x-custom-methods";
 	/** Extension of an operation of an archidata verb: the real HTTP method of the route. */
 	private static final String EXTENSION_HTTP_METHOD = "x-http-method";
+	/** Extension of an operation whose method carries {@code @PermitTokenInURI}. */
+	private static final String EXTENSION_TOKEN_IN_URI = "x-token-in-uri";
+	/** Extension of an operation nobody can call (the filter refuses every request): the value is {@code denied}. */
+	private static final String EXTENSION_ACCESS = "x-access";
 
 	private OpenApiGenerateApi() {
 		// Utility class
@@ -96,7 +101,7 @@ public class OpenApiGenerateApi {
 		// Components
 		final Map<String, Object> components = new LinkedHashMap<>();
 		components.put("schemas", buildSchemas(api));
-		// Security schemes (bearer auth for RolesAllowed endpoints)
+		// Security schemes (bearer auth for every endpoint that is not public)
 		if (hasSecuredEndpoints(api)) {
 			final Map<String, Object> securitySchemes = new LinkedHashMap<>();
 			final Map<String, Object> bearerAuth = new LinkedHashMap<>();
@@ -229,17 +234,10 @@ public class OpenApiGenerateApi {
 		if (endpoint.description != null && !endpoint.description.isEmpty()) {
 			descriptionBuilder.append(endpoint.description);
 		}
-		if (endpoint.securityRoles != null) {
-			if (descriptionBuilder.length() > 0) {
-				descriptionBuilder.append("\n\n");
-			}
-			if (endpoint.securityRoles.isEmpty()) {
-				descriptionBuilder.append("**Access:** Public (no authentication required)");
-			} else {
-				descriptionBuilder.append("**Access:** Requires role(s): ");
-				descriptionBuilder.append(String.join(", ", endpoint.securityRoles));
-			}
+		if (descriptionBuilder.length() > 0) {
+			descriptionBuilder.append("\n\n");
 		}
+		descriptionBuilder.append(buildAccessDescription(endpoint.accessRule));
 		if (descriptionBuilder.length() > 0) {
 			operation.put("description", descriptionBuilder.toString());
 		}
@@ -277,21 +275,97 @@ public class OpenApiGenerateApi {
 		operation.put("responses", buildResponses(endpoint));
 
 		// Security
-		if (endpoint.securityRoles != null) {
-			if (endpoint.securityRoles.isEmpty()) {
-				// @PermitAll — no security required
-				operation.put("security", new ArrayList<>());
-			} else {
-				// @RolesAllowed — require bearer auth with specific roles
-				final List<Map<String, Object>> security = new ArrayList<>();
-				final Map<String, Object> bearerAuth = new LinkedHashMap<>();
-				bearerAuth.put("bearerAuth", endpoint.securityRoles);
-				security.add(bearerAuth);
-				operation.put("security", security);
-			}
+		operation.put("security", buildSecurity(endpoint.accessRule));
+		if (endpoint.accessRule.tokenInUri()) {
+			operation.put(EXTENSION_TOKEN_IN_URI, true);
+		}
+		if (isNobodyAllowed(endpoint.accessRule)) {
+			operation.put(EXTENSION_ACCESS, "denied");
 		}
 
 		return operation;
+	}
+
+	/**
+	 * The {@code Access} paragraph of the description of an operation, what {@code AuthenticationFilter} does with it.
+	 * The generator does not know whether the application registers the filter: it assumes so, as it always did for
+	 * {@code @RolesAllowed}.
+	 */
+	private static String buildAccessDescription(final ApiAccessRule rule) {
+		final StringBuilder access = new StringBuilder("**Access:** ");
+		if (rule.kind() == ApiAccessRule.Kind.PUBLIC) {
+			return access.append("Public (no authentication required)").toString();
+		}
+		if (rule.kind() == ApiAccessRule.Kind.DENIED) {
+			return access.append(
+					"Refused to everyone (`@DenyAll`): the authentication filter answers 403 whatever the token")
+					.toString();
+		}
+		if (rule.kind() == ApiAccessRule.Kind.UNDECLARED) {
+			return access
+					.append("Refused to everyone: the method has none of `@PermitAll`, `@RolesAllowed` and"
+							+ " `@RightAllowed`, so the authentication filter answers 403 whatever the token")
+					.toString();
+		}
+		if (rule.kind() == ApiAccessRule.Kind.NO_ROLE) {
+			return access.append("Nobody can call it: `@RolesAllowed` lists no role, so the authentication filter"
+					+ " answers 401 without a token and 403 with any token").toString();
+		}
+		if (rule.roles().size() == 1) {
+			access.append("Requires role(s): ").append(rule.roles().get(0));
+		} else if (rule.roles().size() > 1) {
+			access.append("Requires any of the role(s): ").append(String.join(", ", rule.roles()));
+		}
+		if (rule.right() != null) {
+			access.append(rule.roles().isEmpty() ? "Requires right: " : " and right: ").append(rule.right())
+					.append(" (").append(rule.rightAccess().name()).append(")");
+		}
+		if (rule.tokenInUri()) {
+			access.append(". The token can also be sent in the query parameter `Authorization` (same value as the"
+					+ " header) or `ApiKey`");
+		}
+		return access.toString();
+	}
+
+	/** Whether the filter refuses every request of the operation, whatever the token. */
+	private static boolean isNobodyAllowed(final ApiAccessRule rule) {
+		return rule.kind() == ApiAccessRule.Kind.DENIED || rule.kind() == ApiAccessRule.Kind.UNDECLARED
+				|| rule.kind() == ApiAccessRule.Kind.NO_ROLE;
+	}
+
+	/**
+	 * The {@code security} of an operation: an explicit empty list for a public one, the bearer scheme for every other
+	 * (a refused one included: it is not public).
+	 *
+	 * <p>The filter accepts any one of the roles, and the right too when there is one. The requirement objects of a
+	 * {@code security} list are alternatives, the scopes of one requirement are all needed: there is one requirement
+	 * per role, each with the right as {@code right:<name>:<access>} after the role, and a single requirement with the
+	 * right alone when there is no role. A refused operation has one requirement without scope.
+	 */
+	private static List<Map<String, Object>> buildSecurity(final ApiAccessRule rule) {
+		final List<Map<String, Object>> security = new ArrayList<>();
+		if (rule.kind() == ApiAccessRule.Kind.PUBLIC) {
+			return security;
+		}
+		if (rule.kind() == ApiAccessRule.Kind.RESTRICTED) {
+			final String right = rule.right() == null ? null
+					: "right:" + rule.right() + ":" + rule.rightAccess().name();
+			if (rule.roles().isEmpty()) {
+				security.add(bearerRequirement(right == null ? List.of() : List.of(right)));
+			}
+			for (final String role : rule.roles()) {
+				security.add(bearerRequirement(right == null ? List.of(role) : List.of(role, right)));
+			}
+			return security;
+		}
+		security.add(bearerRequirement(List.of()));
+		return security;
+	}
+
+	private static Map<String, Object> bearerRequirement(final List<String> scopes) {
+		final Map<String, Object> bearerAuth = new LinkedHashMap<>();
+		bearerAuth.put("bearerAuth", scopes);
+		return bearerAuth;
 	}
 
 	private static Map<String, Object> buildParameter(
@@ -942,7 +1016,7 @@ public class OpenApiGenerateApi {
 	private static boolean hasSecuredEndpoints(final AnalyzeApi api) {
 		for (final ApiGroupModel group : api.getAllApi()) {
 			for (final ApiModel endpoint : group.interfaces) {
-				if (endpoint.securityRoles != null && !endpoint.securityRoles.isEmpty()) {
+				if (endpoint.accessRule.kind() != ApiAccessRule.Kind.PUBLIC) {
 					return true;
 				}
 			}
