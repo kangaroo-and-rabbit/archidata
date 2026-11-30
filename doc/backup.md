@@ -205,12 +205,17 @@ cannot be detected (it is however always included because it has no date).
 
 On restore the target collections must be empty. `restoreFile(path, null)`
 returns `false` (and logs an error) when the database already has collections;
-with a collection name it restores only that collection. By default the inserts
+with a collection name it restores only that collection, and leaves the media
+folder as it is (nothing moved, nothing extracted); a name the archive does not
+hold restores nothing, returns `true` all the same and logs a WARN naming the
+archive and the collection. By default the inserts
 use a relaxed write concern (`w:1`, no journal, unordered), which is much
 faster and safe because a failed restore is re-run from scratch;
 `setRestoreRelaxedWriteConcern(false)` restores the connection default.
-When media are restored by `restoreFile`, the previous content of the media
-folder is first moved into `<media>/history_restore/<timestamp>/`.
+When media are restored by a full `restoreFile(path, null)`, the previous content
+of the media folder is first moved into `<media>/history_restore/<timestamp>/`.
+A restore of one collection never touches the media: the files of the archive
+stay in the archive.
 
 
 Retention

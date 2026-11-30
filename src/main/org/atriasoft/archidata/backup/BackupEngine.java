@@ -777,7 +777,8 @@ public class BackupEngine {
 		}
 	}
 
-	private void restoreStreamToCollections(
+	/** Restore the collections of an archive stream. Returns the number of collections restored. */
+	private int restoreStreamToCollections(
 			final DBAccessMongo dbMongo,
 			final TarArchiveInputStream tarIn,
 			final String collectionName,
@@ -831,6 +832,7 @@ public class BackupEngine {
 			final String countFormatted = String.format("%5d", restored.getValue());
 			LOGGER.info("Restore collection: [ END ] {} {} document(s)", colNameFormatted, countFormatted);
 		}
+		return restoredCounts.size();
 	}
 
 	private void restoreCollectionsFromMap(final DBAccessMongo dbMongo, final Map<String, byte[]> data)
@@ -869,13 +871,13 @@ public class BackupEngine {
 		}
 	}
 
-	private void restoreStreamToCollections(
+	private int restoreStreamToCollections(
 			final TarArchiveInputStream tarIn,
 			final String collectionName,
 			final boolean upsertMode) throws IOException, DataAccessException {
 		try (DataAccessConnectionContext ctx = new DataAccessConnectionContext()) {
 			final DBAccessMongo dbMongo = ctx.get();
-			restoreStreamToCollections(dbMongo, tarIn, collectionName, upsertMode);
+			return restoreStreamToCollections(dbMongo, tarIn, collectionName, upsertMode);
 		}
 	}
 
@@ -1430,8 +1432,9 @@ public class BackupEngine {
 	 * Restore collections (and optionally media data) from an archive file.
 	 * <p>
 	 * If {@code collectionName} is {@code null}, all collections in the archive are restored and the
-	 * target database must be empty. If a specific collection name is given, only that collection is
-	 * restored and it must be empty.
+	 * target database must be empty; the media are restored too: the previous content of the media folder is
+	 * first moved into {@code history_restore}. If a specific collection name is given, only that collection is
+	 * restored and it must be empty, and the media folder is left as it is (nothing moved, nothing extracted).
 	 * @param restoreFileName path to the tar.gz archive to restore from
 	 * @param collectionName name of a single collection to restore, or {@code null} to restore all
 	 * @return {@code true} if the restore succeeded, {@code false} if the database was not empty
@@ -1449,10 +1452,17 @@ public class BackupEngine {
 		}
 		verifyChecksum(restoreFileName);
 		try (TarArchiveInputStream tarIn = openTarGzInputStream(restoreFileName)) {
-			restoreStreamToCollections(tarIn, collectionName, false);
+			final int restored = restoreStreamToCollections(tarIn, collectionName, false);
+			if (restored == 0) {
+				LOGGER.warn("Restore DB: nothing restored from '{}': {} (the result stays true)", restoreFileName,
+						collectionName == null ? "the archive holds no collection"
+								: "the archive holds no collection named '" + collectionName + "'");
+			}
 		}
 		// Need to open the stream 2 time due to the fact it is not possible to reset marker position.
-		if (this.enableStoreOrRestoreData) {
+		// Restoring one collection leaves the media alone: the pass above already read every entry of the archive
+		// (size checks included), the media are neither moved nor extracted.
+		if (this.enableStoreOrRestoreData && collectionName == null) {
 			try (TarArchiveInputStream tarIn = openTarGzInputStream(restoreFileName)) {
 				restoreStreamToData(tarIn, true);
 			}

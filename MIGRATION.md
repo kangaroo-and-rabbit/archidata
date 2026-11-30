@@ -157,6 +157,19 @@
 - Pour garder la sélection exacte d'avant : `engine.setSafetyOverlapMillis(0)` (le setter marche toujours, `0` compris),
   avec la perte décrite ci-dessus.
 
+## Prochaine version (après v0.54.4) - Restauration d'une collection : les médias ne bougent plus (CHANGEMENT DE COMPORTEMENT)
+
+- `BackupEngine.restoreFile(archive, collectionName)` avec un nom de collection ne touche plus au dossier des médias :
+  rien n'est déplacé dans `<média>/history_restore/<horodatage>/`, rien n'est extrait de l'archive. Avant, seule cette
+  collection revenait en base, mais tous les fichiers du dossier des médias étaient déplacés puis remplacés par ceux de
+  l'archive. La restauration complète (`collectionName` à `null`, ce que font `restore(sequence)` et `restoreLatest()`)
+  ne change pas, ni `restoreDeltaFile` (qui n'a pas de nom de collection). L'archive est toujours lue en entier, les
+  contrôles de taille restent donc les mêmes. Il n'existe plus de moyen de restaurer les seuls médias dans une base non
+  vide : la restauration complète (base vide) est le moyen de retrouver les médias, un code qui comptait sur la
+  restauration d'une collection pour les retrouver aussi doit la faire. Un nom de collection absent de l'archive (ou une
+  archive qui ne contient que des médias) renvoie toujours `true` sans rien restaurer, et écrit maintenant un WARN qui
+  nomme l'archive et la collection.
+
 ## Prochaine version (après v0.54.4) - `RightRoleMapper` : le niveau du rôle compte (CHANGEMENT DE COMPORTEMENT)
 
 - `RightRoleMapper.generateRights(roles)` limite maintenant les droits d'un rôle par le niveau de ce rôle (ET binaire

@@ -33,6 +33,9 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import test.atriasoft.archidata.ConfigureDb;
 import test.atriasoft.archidata.backup.model.DataStoreWithUpdate;
 
@@ -287,6 +290,68 @@ public class TestBackupMedia {
 		// The restored file should be present
 		Assertions.assertTrue(Files.exists(tempMediaDir.resolve("old_file.txt")));
 		Assertions.assertEquals("old data", Files.readString(tempMediaDir.resolve("old_file.txt")));
+	}
+
+	@Test
+	@Order(51)
+	public void testRestoreOneCollectionLeavesTheMediaInPlace() throws Exception {
+		Files.writeString(tempMediaDir.resolve("archived.txt"), "archived content");
+		DataAccess.drop(DataStoreWithUpdate.class);
+		final DataStoreWithUpdate d = new DataStoreWithUpdate();
+		d.dataLong = 21L;
+		d.dataDoubles = List.of(21.0);
+		DataAccess.insert(d);
+
+		final BackupEngine engine = new BackupEngine(tempBackupDir, "one_collection", EngineBackupType.JSON_EXTENDED);
+		engine.addClass(DataStoreWithUpdate.class);
+		engine.store("v1");
+
+		// The media change after the backup: a restore of one collection must not replace them.
+		Files.writeString(tempMediaDir.resolve("archived.txt"), "newer content");
+		Files.writeString(tempMediaDir.resolve("added_later.txt"), "added after the backup");
+		DataAccess.drop(DataStoreWithUpdate.class);
+
+		Assertions.assertTrue(
+				engine.restoreFile(tempBackupDir.resolve("one_collection_v1.tar.gz"), "DataStoreWithUpdate"));
+
+		final List<DataStoreWithUpdate> restored = DataAccess.gets(DataStoreWithUpdate.class, new AccessDeletedItems(),
+				new ReadAllColumn());
+		Assertions.assertEquals(1, restored.size());
+		Assertions.assertEquals(21L, restored.get(0).dataLong);
+		Assertions.assertEquals("newer content", Files.readString(tempMediaDir.resolve("archived.txt")));
+		Assertions.assertEquals("added after the backup", Files.readString(tempMediaDir.resolve("added_later.txt")));
+		Assertions.assertFalse(Files.exists(tempMediaDir.resolve("history_restore")),
+				"Nothing must be moved out of the media folder");
+	}
+
+	@Test
+	@Order(52)
+	public void testRestoreOfACollectionAbsentFromTheArchiveWarns() throws Exception {
+		Files.writeString(tempMediaDir.resolve("only.txt"), "media");
+		DataAccess.drop(DataStoreWithUpdate.class);
+		final BackupEngine engine = new BackupEngine(tempBackupDir, "absent_collection",
+				EngineBackupType.JSON_EXTENDED);
+		engine.addClass(DataStoreWithUpdate.class);
+		engine.store("v1");
+
+		final ch.qos.logback.classic.Logger engineLogger = (ch.qos.logback.classic.Logger) LoggerFactory
+				.getLogger(BackupEngine.class);
+		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		engineLogger.addAppender(appender);
+		try {
+			final Path archive = tempBackupDir.resolve("absent_collection_v1.tar.gz");
+			Assertions.assertTrue(engine.restoreFile(archive, "NoSuchCollection"));
+			final List<String> warnings = appender.list.stream().filter(event -> event.getLevel() == Level.WARN)
+					.map(ILoggingEvent::getFormattedMessage).toList();
+			Assertions.assertEquals(1, warnings.size(), warnings.toString());
+			Assertions.assertTrue(warnings.get(0).contains("NoSuchCollection"), warnings.get(0));
+			Assertions.assertTrue(warnings.get(0).contains("absent_collection_v1.tar.gz"), warnings.get(0));
+		} finally {
+			engineLogger.detachAppender(appender);
+			appender.stop();
+		}
+		Assertions.assertEquals("media", Files.readString(tempMediaDir.resolve("only.txt")));
 	}
 
 	@Test
