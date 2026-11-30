@@ -93,8 +93,11 @@ import com.mongodb.client.model.changestream.FullDocument;
  * written with the write lock held by {@code start} and {@code stop}, and without it by
  * {@code setDefaultFullDocumentMode}.
  * The read lock is taken only by {@code notifyChange}, on the thread of
- * the worker that delivers an event: the listeners run on that thread with the read lock held, so a
- * listener must not call a method that takes the write lock (registering a listener, {@code stop()}...).
+ * the worker that delivers an event: the listeners and the client filters run on that thread with the read lock held.
+ * A {@code ReentrantReadWriteLock} cannot turn a read hold into a write hold, so a method that takes the write lock,
+ * called there, would wait for its own thread forever: it throws an {@link IllegalStateException} instead (the thread
+ * holds the read lock, {@code getReadHoldCount() > 0}). The methods a listener may call are the ones that take no lock
+ * (see {@link ChangeNotificationListener}).
  * Before it releases the read lock, {@code notifyChange} moves the worker's dispatched position (the token a stop
  * saves) to the event it has just dispatched.
  * The accessors ({@code isRunning}, {@code isWatching}, {@code getWatchedCollections},
@@ -141,6 +144,20 @@ public class ChangeNotificationManager {
 	static final long STOP_TIMEOUT_MS = 5_000;
 	/** Longest wait, in {@code stop()}, for the workers to end once interrupted. */
 	static final long STOP_AFTER_INTERRUPT_TIMEOUT_MS = 5_000;
+
+	// Names of the methods that change the manager, as the exception thrown when a listener calls one says them
+	private static final String START = "ChangeNotificationManager.start()";
+	private static final String STOP = "ChangeNotificationManager.stop()";
+	private static final String WATCH_COLLECTION = "ChangeNotificationManager.watchCollection()";
+	private static final String WATCH_BUILDER_START = "CollectionWatchBuilder.start()";
+	private static final String UNWATCH_COLLECTION = "ChangeNotificationManager.unwatchCollection()";
+	private static final String WATCH_ALL_COLLECTIONS = "ChangeNotificationManager.watchAllCollections()";
+	private static final String UNWATCH_ALL_COLLECTIONS = "ChangeNotificationManager.unwatchAllCollections()";
+	private static final String REGISTER_LISTENER = "ChangeNotificationManager.registerListener()";
+	/** Name of {@link ListenerRegistrationBuilder#register()}, which passes it to the manager. */
+	static final String BUILDER_REGISTER = "ListenerRegistrationBuilder.register()";
+	private static final String UNREGISTER_LISTENER = "ChangeNotificationManager.unregisterListener()";
+	private static final String CLEAR_ALL_LISTENERS = "ChangeNotificationManager.clearAllListeners()";
 
 	// Thread pool for Change Stream workers.
 	// Guarded by `lock` (write side): written by start(), read by stop() and, through
@@ -250,6 +267,8 @@ public class ChangeNotificationManager {
 	 * @param database The MongoDB database instance to watch for changes
 	 * @param mode The FullDocument mode to use for all collections
 	 * @throws IllegalArgumentException if database or mode is null
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener})
 	 */
 	public void start(final MongoDatabase database, final FullDocument mode) {
 		if (database == null) {
@@ -272,7 +291,7 @@ public class ChangeNotificationManager {
 			final FullDocument mode,
 			final MongoClient ownedClient) {
 		final List<ChangeStreamWorker> started;
-		this.lock.writeLock().lock();
+		lockForChange(START);
 		try {
 			while (this.running) {
 				// Check if we're trying to start with a different mode
@@ -342,6 +361,8 @@ public class ChangeNotificationManager {
 	 * @param mode The FullDocument mode to use for all collections
 	 * @throws DataAccessException if database connection fails
 	 * @throws IllegalArgumentException if dbConfig or mode is null
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener}), before any client is created
 	 */
 	public void start(final DbConfig dbConfig, final FullDocument mode) throws DataAccessException {
 		if (dbConfig == null) {
@@ -350,6 +371,8 @@ public class ChangeNotificationManager {
 		if (mode == null) {
 			throw new IllegalArgumentException("FullDocument mode cannot be null");
 		}
+		// Before the client is created, and outside the catch below, which would report it as a connection failure
+		refuseInListener(START);
 
 		MongoClient mongoClient = null;
 		boolean owned = false;
@@ -408,12 +431,19 @@ public class ChangeNotificationManager {
 	 * the manager is not running, this method logs a warning and returns without
 	 * action.
 	 * </p>
+	 *
+	 * <p>
+	 * A listener cannot stop the manager: the stop would wait for the listener's own worker to end. Called from a
+	 * listener or a client filter, it throws an {@link IllegalStateException} (see {@link ChangeNotificationListener}).
+	 * </p>
+	 *
+	 * @throws IllegalStateException if called from a listener or a client filter
 	 */
 	public void stop() {
 		final List<ChangeStreamWorker> stopping;
 		final ExecutorService executor;
 		final MongoClient client;
-		this.lock.writeLock().lock();
+		lockForChange(STOP);
 		try {
 			if (!this.running) {
 				LOGGER.warn("ChangeNotificationManager is not running");
@@ -560,10 +590,13 @@ public class ChangeNotificationManager {
 	 * </p>
 	 *
 	 * @param collectionNames One or more collection names to watch
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener})
 	 */
 	public void watchCollection(final String... collectionNames) {
+		refuseInListener(WATCH_COLLECTION);
 		for (final String name : collectionNames) {
-			watchCollectionInternal(name, null);
+			watchCollectionInternal(WATCH_COLLECTION, name, null);
 		}
 	}
 
@@ -577,9 +610,11 @@ public class ChangeNotificationManager {
 	 * </p>
 	 *
 	 * @param collectionName The collection name to stop watching
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener})
 	 */
 	public void unwatchCollection(final String collectionName) {
-		this.lock.writeLock().lock();
+		lockForChange(UNWATCH_COLLECTION);
 		try {
 			stopWorkerForCollection(collectionName);
 			this.collectionPipelines.remove(collectionName);
@@ -599,9 +634,12 @@ public class ChangeNotificationManager {
 	 * collections.
 	 * </p>
 	 *
-	 * @throws IllegalStateException if the manager is not started
+	 * @throws IllegalStateException if the manager is not started, or if called from a listener or a client filter
+	 *             (see {@link ChangeNotificationListener})
 	 */
 	public void watchAllCollections() {
+		// Before the collections are listed: watchCollection() would refuse each of them
+		refuseInListener(WATCH_ALL_COLLECTIONS);
 		if (this.database == null) {
 			throw new IllegalStateException("Manager not started - call start() first");
 		}
@@ -620,9 +658,12 @@ public class ChangeNotificationManager {
 	 * Listeners will remain registered but will not receive events until
 	 * collections are watched again.
 	 * </p>
+	 *
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener})
 	 */
 	public void unwatchAllCollections() {
-		this.lock.writeLock().lock();
+		lockForChange(UNWATCH_ALL_COLLECTIONS);
 		try {
 			final Set<String> collections = new HashSet<>(this.workers.keySet());
 			for (final String collectionName : collections) {
@@ -674,9 +715,11 @@ public class ChangeNotificationManager {
 	 * Register a global listener (all collections)
 	 *
 	 * @param listener The listener
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener}), like every {@code registerListener(...)}
 	 */
 	public void registerListener(final ChangeNotificationListener listener) {
-		registerListenerInternal(listener, null, null, null);
+		registerListenerInternal(REGISTER_LISTENER, listener, null, null, null);
 	}
 
 	/**
@@ -694,7 +737,7 @@ public class ChangeNotificationManager {
 	 */
 	@Deprecated(since = "0.51.0", forRemoval = true)
 	public void registerListener(final ChangeNotificationListener listener, final FullDocument mode) {
-		registerListenerInternal(listener, null, mode, null);
+		registerListenerInternal(REGISTER_LISTENER, listener, null, mode, null);
 	}
 
 	/**
@@ -716,7 +759,7 @@ public class ChangeNotificationManager {
 	 * @param collectionName Collection name
 	 */
 	public void registerListener(final ChangeNotificationListener listener, final String collectionName) {
-		registerListenerInternal(listener, Set.of(collectionName), null, null);
+		registerListenerInternal(REGISTER_LISTENER, listener, Set.of(collectionName), null, null);
 	}
 
 	/**
@@ -738,7 +781,7 @@ public class ChangeNotificationManager {
 			final ChangeNotificationListener listener,
 			final String collectionName,
 			final FullDocument mode) {
-		registerListenerInternal(listener, Set.of(collectionName), mode, null);
+		registerListenerInternal(REGISTER_LISTENER, listener, Set.of(collectionName), mode, null);
 	}
 
 	/**
@@ -796,11 +839,13 @@ public class ChangeNotificationManager {
 			final ChangeNotificationListener listener,
 			final Set<String> collectionNames,
 			final FullDocument mode) {
+		// Refused from a listener whatever the set, like the other registerListener(...)
+		refuseInListener(REGISTER_LISTENER);
 		if (collectionNames == null || collectionNames.isEmpty()) {
 			LOGGER.warn("Listener registered on an empty set of collections: nothing registered");
 			return;
 		}
-		registerListenerInternal(listener, collectionNames, mode, null);
+		registerListenerInternal(REGISTER_LISTENER, listener, collectionNames, mode, null);
 	}
 
 	/**
@@ -835,15 +880,19 @@ public class ChangeNotificationManager {
 	/**
 	 * Internal registration with all parameters (called by builder). The mode is ignored (a warning
 	 * is logged as soon as one is passed).
+	 *
+	 * @param method the public method called, named by the exception thrown when it is called from a listener
 	 */
 	void registerListenerInternal(
+			final String method,
 			final ChangeNotificationListener listener,
 			final Set<String> collectionNames,
 			final FullDocument mode,
 			final Predicate<ChangeEvent> clientFilter) {
+		refuseInListener(method);
 		warnIgnoredMode(mode);
 		final List<ChangeStreamWorker> toAwait = new ArrayList<>();
-		this.lock.writeLock().lock();
+		lockForChange(method);
 		try {
 			final ListenerRegistration registration = new ListenerRegistration(listener, clientFilter);
 
@@ -880,9 +929,11 @@ public class ChangeNotificationManager {
 	 * Unregister a listener from all collections
 	 *
 	 * @param listener The listener to remove
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener})
 	 */
 	public void unregisterListener(final ChangeNotificationListener listener) {
-		this.lock.writeLock().lock();
+		lockForChange(UNREGISTER_LISTENER);
 		try {
 			// Remove from global listeners
 			this.globalListeners.removeIf(reg -> reg.getListener().equals(listener));
@@ -903,9 +954,11 @@ public class ChangeNotificationManager {
 	 *
 	 * @param listener The listener
 	 * @param collectionName Collection name
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener})
 	 */
 	public void unregisterListener(final ChangeNotificationListener listener, final String collectionName) {
-		this.lock.writeLock().lock();
+		lockForChange(UNREGISTER_LISTENER);
 		try {
 			final Set<ListenerRegistration> listeners = this.collectionListeners.get(collectionName);
 			if (listeners != null) {
@@ -1011,10 +1064,14 @@ public class ChangeNotificationManager {
 	 * tokens: a listener registered afterwards receives the events of the collections already watched, and no
 	 * event is read again. To stop the workers too, use {@link #stop()}, which also forgets the listeners.
 	 * </p>
+	 *
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener})
 	 */
 	public void clearAllListeners() {
+		refuseInListener(CLEAR_ALL_LISTENERS);
 		LOGGER.info("Clearing all listeners...");
-		this.lock.writeLock().lock();
+		lockForChange(CLEAR_ALL_LISTENERS);
 		try {
 			// Clear all listeners but keep workers running
 			// This prevents re-reading events when new listeners are added
@@ -1027,6 +1084,36 @@ public class ChangeNotificationManager {
 	}
 
 	// ========== Internal Methods ==========
+
+	/**
+	 * Refuses a call that changes the manager when the calling thread runs a listener or a client filter. Only
+	 * {@code notifyChange()} takes the read lock, around them, so a read hold on this thread means it is inside one.
+	 * A {@code ReentrantReadWriteLock} does not turn a read hold into a write hold: the call would wait for the read lock
+	 * of its own thread to be released, forever, with the worker of the collection.
+	 *
+	 * @param method the public method called, named by the exception
+	 * @throws IllegalStateException when the calling thread holds the read lock
+	 */
+	private void refuseInListener(final String method) {
+		if (this.lock.getReadHoldCount() > 0) {
+			throw new IllegalStateException(method + " cannot be called from a change stream listener or client filter:"
+					+ " they run on the worker thread with the manager's read lock held, and this call needs its write"
+					+ " lock, it would wait for its own thread forever. Hand the call to another thread and return, without"
+					+ " waiting for that thread");
+		}
+	}
+
+	/**
+	 * Takes the write lock for a change of the manager, after {@link #refuseInListener(String)}. A thread that already
+	 * holds the write lock takes it again (the lock is reentrant).
+	 *
+	 * @param method the public method called, named by the exception
+	 * @throws IllegalStateException when the calling thread runs a listener or a client filter
+	 */
+	private void lockForChange(final String method) {
+		refuseInListener(method);
+		this.lock.writeLock().lock();
+	}
 
 	/**
 	 * Called by ChangeStreamWorker when an event arrives. An event read by a worker that is no longer the
@@ -1175,9 +1262,9 @@ public class ChangeNotificationManager {
 		return worker;
 	}
 
-	private void watchCollectionInternal(final String collectionName, final List<Bson> pipeline) {
+	private void watchCollectionInternal(final String method, final String collectionName, final List<Bson> pipeline) {
 		ChangeStreamWorker worker = null;
-		this.lock.writeLock().lock();
+		lockForChange(method);
 		try {
 			if (pipeline != null) {
 				this.collectionPipelines.put(collectionName, pipeline);
@@ -1201,8 +1288,9 @@ public class ChangeNotificationManager {
 	 */
 	void startWatchingCollection(final String collectionName, final FullDocument mode, final List<Bson> pipeline) {
 		// mode parameter is ignored as we use global mode
+		refuseInListener(WATCH_BUILDER_START);
 		warnIgnoredMode(mode);
-		watchCollectionInternal(collectionName, pipeline);
+		watchCollectionInternal(WATCH_BUILDER_START, collectionName, pipeline);
 	}
 
 	// ========== Inner Classes ==========

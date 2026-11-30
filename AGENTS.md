@@ -211,7 +211,10 @@ Each point was checked against the code; the doc page gives the details.
   per-listener / per-watch mode is always ignored: those overloads are `@Deprecated` and log a
   warning); the retry delay after a failure is fixed (1 s / 5 s, no exponential backoff);
   listeners run synchronously on the collection's worker thread, so a slow listener blocks that
-  collection (hand heavy work to an executor); an `Error` thrown by a listener ends the worker of
+  collection (hand heavy work to an executor); a listener or a client filter that calls a method
+  changing the manager (`registerListener`, `unwatchCollection`, `stop()`, `clearAllListeners`...)
+  gets an `IllegalStateException` (hand the call to another thread, and do not wait for it in the
+  listener); an `Error` thrown by a listener ends the worker of
   that collection (status `STOPPED`, until `unwatchCollection` then `watchCollection`), an
   `Exception` does not; `start()` and `registerListener()` return once the
   change streams are open (a write made after them is notified), `stop()` once its workers have

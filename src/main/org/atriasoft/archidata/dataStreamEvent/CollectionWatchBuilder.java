@@ -186,6 +186,9 @@ public class CollectionWatchBuilder {
 	 * Note: You still need to register listeners to actually receive the events.
 	 * This method only configures the server-side filtering.
 	 * </p>
+	 *
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener})
 	 */
 	public void start() {
 		this.manager.startWatchingCollection(this.collectionName, this.fullDocumentMode,

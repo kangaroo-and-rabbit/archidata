@@ -95,6 +95,26 @@ MongoDB  ──change stream──>  ChangeStreamWorker (1 thread per collection
   collection. A client-side filter that returns `false` skips the listener; an exception thrown by a
   client-side filter or by a listener is caught and logged, skips that listener for that event, and
   does not affect other listeners. An `Error` is not caught there: it ends the worker (see below).
+- **A listener cannot change the manager.** Listeners and client-side filters run on the worker
+  thread with the manager's read lock held, and every method that changes the manager takes its
+  write lock: a `ReentrantReadWriteLock` does not turn the one into the other. Called from a listener
+  or a filter, such a method throws an `IllegalStateException` that names it and says it cannot be
+  called from a listener (it used to wait for its own thread forever, and the worker of the
+  collection with it); the exception reaches the listener, which may catch it, or is logged like any
+  exception of a listener, and the worker goes on with the next listener and the next event. The
+  refused methods: every `start(...)`, `stop()`, `watchCollection(...)`, `watch(name).start()`,
+  `unwatchCollection(...)`, `watchAllCollections()`, `unwatchAllCollections()`, every
+  `registerListener(...)` (an empty set of collections included), `register()` of a
+  `ListenerRegistrationBuilder`, both `unregisterListener(...)` and `clearAllListeners()`. `stop()`
+  could not work there in any case: it waits for the workers to end, the listener's own worker
+  included. A listener may call the methods that take no lock: `getInstance()`, `isRunning()`,
+  `isWatching(...)`, `getWatchedCollections()`, `getListenerCount()`, `getWorkerStatuses()`,
+  `getCollectionModes()`, `getTotalEventsProcessed()`, `getDefaultFullDocumentMode()`,
+  `setDefaultFullDocumentMode(...)`, and `watch(name)` or `createListenerBuilder(...)` to build
+  (not `start()` nor `register()`). To change the manager from a listener, hand the call to another
+  thread and return: the call runs once the listener has returned. A listener that waits for that
+  thread is not detected (the call is made on another thread): the call waits for the listener and
+  the listener for the call.
 - **Resume tokens.** The worker keeps the token of the last event it read: if its stream errors it
   re-opens with `resumeAfter(token)`. When `unwatchCollection(...)` stops a worker, the manager saves
   another position: the token of the last event **dispatched** to the listeners (it moves once they
@@ -327,6 +347,9 @@ carries the raw document, `@DataNotRead` fields included.
   [change journal](change_journal.md) if you need history.
 - **Slow listeners block their collection.** Dispatch is synchronous on the worker thread; push
   heavy work to an executor.
+- **A listener that registers, unwatches or stops** gets an `IllegalStateException`: hand the call
+  to another thread and return without waiting for it (see
+  [A listener cannot change the manager](#concepts-and-architecture)).
 - **Server-side filters on `fullDocument.*`** (`whereField`, `whereFieldExists`) do not match
   update events in `DEFAULT` mode, because no full document is sent.
 - **`getOid()` is a `BsonValue`**, not an `ObjectId`. Convert it (for example
@@ -363,6 +386,10 @@ used by the other integration tests (`ConfigureDb.configure()`):
   position the server no longer has (aged to 1970 by the test database, the server answers 286) is
   forgotten, the stream re-opens from now and delivers the next write, and a later watch does not use
   that position again; a worker whose stream re-opened reports `RUNNING`.
+- `TestChangeStreamCallFromListener`: a listener that calls each method changing the manager, and a
+  client filter that calls `unwatchCollection()`, get an `IllegalStateException` naming the method,
+  change nothing, and their worker dispatches the next event; the methods that take no lock work
+  from a listener.
 - `TestHelper`: polling helpers (`waitForEvents`, `waitForCondition`,
   `waitForStreamInitialization`) used instead of `Thread.sleep`.
 

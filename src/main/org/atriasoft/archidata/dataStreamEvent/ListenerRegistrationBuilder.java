@@ -166,8 +166,12 @@ public class ListenerRegistrationBuilder {
 	 * that pass all configured filters. If the manager is already running, the
 	 * worker for the collection will be started or updated if needed.
 	 * </p>
+	 *
+	 * @throws IllegalStateException if called from a listener or a client filter (see
+	 *             {@link ChangeNotificationListener})
 	 */
 	public void register() {
-		this.manager.registerListenerInternal(this.listener, this.collectionNames, this.mode, this.clientFilter);
+		this.manager.registerListenerInternal(ChangeNotificationManager.BUILDER_REGISTER, this.listener,
+				this.collectionNames, this.mode, this.clientFilter);
 	}
 }

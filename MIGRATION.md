@@ -214,6 +214,25 @@
   archive qui ne contient que des médias) renvoie toujours `true` sans rien restaurer, et écrit maintenant un WARN qui
   nomme l'archive et la collection.
 
+## Prochaine version (après v0.54.4) - Change streams : appels du gestionnaire depuis un listener (CHANGEMENT DE COMPORTEMENT)
+
+- Un listener (ou un filtre client) qui appelle une méthode de `ChangeNotificationManager` modifiant son état reçoit
+  une `IllegalStateException` qui nomme la méthode et dit qu'elle ne peut pas être appelée depuis un listener. Avant,
+  l'appel attendait le verrou d'écriture que le thread du listener empêchait lui-même de prendre (il tient le verrou de
+  lecture, qui ne se transforme pas en verrou d'écriture) : le worker de la collection restait bloqué pour toujours, et
+  avec lui `stop()` et tous les appels suivants. Méthodes concernées : tous les `start(...)`, `stop()`,
+  `watchCollection(...)`, `watch(nom).start()`, `unwatchCollection(...)`, `watchAllCollections()`,
+  `unwatchAllCollections()`, tous les `registerListener(...)` (ensemble de collections vide compris), `register()` d'un
+  `ListenerRegistrationBuilder`, les deux `unregisterListener(...)` et `clearAllListeners()`. Rien n'est modifié ;
+  l'exception remonte au listener, qui peut l'attraper, sinon elle est journalisée comme toute exception d'un listener, et
+  le worker continue avec le listener et l'événement suivants.
+- Restent utilisables depuis un listener les méthodes qui ne prennent pas de verrou : `getInstance()`, `isRunning()`,
+  `isWatching(...)`, `getWatchedCollections()`, `getListenerCount()`, `getWorkerStatuses()`, `getCollectionModes()`,
+  `getTotalEventsProcessed()`, `getDefaultFullDocumentMode()`, `setDefaultFullDocumentMode(...)`, et `watch(nom)` ou
+  `createListenerBuilder(...)` pour construire (sans `start()` ni `register()`).
+- Pour modifier le gestionnaire depuis un listener : confier l'appel à un autre thread et rendre la main sans attendre
+  ce thread. Un listener qui attend cet autre thread n'est pas détecté et reste bloqué avec lui.
+
 ## Prochaine version (après v0.54.4) - `RightRoleMapper` : le niveau du rôle compte (CHANGEMENT DE COMPORTEMENT)
 
 - `RightRoleMapper.generateRights(roles)` limite maintenant les droits d'un rôle par le niveau de ce rôle (ET binaire
