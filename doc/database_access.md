@@ -212,6 +212,12 @@ Query Options
 
 All read, update, and delete methods accept `QueryOption...` as the last parameter. Options can be combined freely.
 
+An option is recognised by its class **or by a subclass of it**: `class OwnerCondition extends Condition` filters a read
+and scopes an `updateById` exactly like a `Condition` (the same holds for `FilterValue`, `OrderBy`, `AccessDeletedItems`
+and every other option that is not `final`). The "only one" limits below count the subclasses too: an `OwnerCondition`
+counts as a `Condition`, a `FilterValue` subclass as a `FilterValue`. `QueryOptions.get(type)` and `exist(type)` follow
+the same rule.
+
 ### Condition
 
 Adds a WHERE clause to the query. Takes a `Bson` filter built with `Filters` (see [Filters Reference](#filters-reference)).

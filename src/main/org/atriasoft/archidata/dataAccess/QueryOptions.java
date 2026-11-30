@@ -70,15 +70,18 @@ public class QueryOptions {
 	/**
 	 * Returns all query options of the specified type.
 	 *
+	 * <p>A subclass of the type matches too: an application {@code OwnerCondition extends Condition} is found by
+	 * {@code get(Condition.class)}, so the library applies it like a {@code Condition}.
+	 *
 	 * @param <T>  The type of options to retrieve
-	 * @param type The class of the option type to filter by
+	 * @param type The class of the option type to filter by (or a superclass of the options wanted)
 	 * @return A list of matching options (empty if none found)
 	 */
 	@SuppressWarnings("unchecked")
 	public <T> List<T> get(final Class<T> type) {
 		final List<T> out = new ArrayList<>();
 		for (final QueryOption elem : this.options) {
-			if (elem.getClass() == type) {
+			if (type.isInstance(elem)) {
 				out.add((T) elem);
 			}
 		}
@@ -86,14 +89,14 @@ public class QueryOptions {
 	}
 
 	/**
-	 * Checks whether at least one option of the specified type exists.
+	 * Checks whether at least one option of the specified type exists (a subclass of the type counts).
 	 *
 	 * @param type The class of the option type to check for
-	 * @return true if at least one option of the given type exists
+	 * @return true if at least one option of the given type, or of a subclass of it, exists
 	 */
 	public boolean exist(final Class<?> type) {
 		for (final QueryOption elem : this.options) {
-			if (elem.getClass() == type) {
+			if (type.isInstance(elem)) {
 				return true;
 			}
 		}

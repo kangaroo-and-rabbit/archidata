@@ -454,7 +454,7 @@ public final class DBAccessMongo implements Closeable {
 			}
 		}
 		if (idKey.getClass() != typeClass) {
-			if (idKey.getClass() == Condition.class) {
+			if (idKey instanceof Condition) {
 				throw new DataAccessException(
 						"Try to identify the ID type on a condition 'close' internal API error use xxxWhere(...) instead.");
 			}

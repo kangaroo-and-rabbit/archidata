@@ -131,6 +131,13 @@
   `IndexReport.failures()` nomme l'index obsolète conservé.
 - `IndexPlan` : le détail d'un `DROP` dit par quel index déclaré il est remplacé quand le moteur le tient pour le même
   index (mêmes clés, même filtre partiel, même collation).
+- Une sous-classe d'option de requête est reconnue (CHANGEMENT DE COMPORTEMENT) : `QueryOptions.get(type)` et
+  `exist(type)` acceptent les sous-classes (`type.isInstance`). Avant, ils comparaient la classe exacte : un
+  `class OwnerCondition extends Condition` passé à `gets`, `update` ou `updateById` était ignoré en silence (lecture sans
+  filtre, écriture sans portée), de même une sous-classe de `FilterValue`, `OrderBy`, `AccessDeletedItems`... Maintenant
+  elle s'applique comme son parent. Un code qui passait une sous-classe en comptant sur son oubli voit son filtre
+  appliqué ; une sous-classe de `FilterValue` ou `FilterOmit` combinée avec une autre option du même type est refusée
+  (« une seule par requête »). Aucune sous-classe d'option n'existe dans archidata ni dans les applications.
 
 ## Prochaine version (après v0.54.4) - Journal des changements : recouvrement de 2 minutes par défaut (CHANGEMENT DE COMPORTEMENT)
 
