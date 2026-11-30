@@ -20,6 +20,7 @@ import java.util.Locale;
 import org.atriasoft.archidata.backup.BackupEngine.EngineBackupType;
 import org.atriasoft.archidata.dataAccess.DBAccessMongo;
 import org.atriasoft.archidata.exception.DataAccessException;
+import org.atriasoft.archidata.journal.ChangeJournalEngine;
 import org.atriasoft.archidata.migration.model.Migration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,7 +63,7 @@ public final class BackupService {
 	 * become visible behind the cursor of the dump. Two minutes cover this with some room. A document taken twice costs
 	 * nothing, a delta replaces it by its {@code _id} with what is the same or newer.
 	 */
-	static final long DELTA_MARGIN_MILLIS = 120_000;
+	static final long DELTA_MARGIN_MILLIS = ChangeJournalEngine.DEFAULT_SAFETY_OVERLAP_MILLIS;
 	private static final String THREAD_NAME = "backup-service";
 
 	/** Reads the free space of the volume of the archives. */

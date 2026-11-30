@@ -132,6 +132,31 @@
 - `IndexPlan` : le détail d'un `DROP` dit par quel index déclaré il est remplacé quand le moteur le tient pour le même
   index (mêmes clés, même filtre partiel, même collation).
 
+## Prochaine version (après v0.54.4) - Journal des changements : recouvrement de 2 minutes par défaut (CHANGEMENT DE COMPORTEMENT)
+
+- `ChangeJournalEngine` : le recouvrement de sécurité (`setSafetyOverlapMillis`) vaut maintenant
+  `DEFAULT_SAFETY_OVERLAP_MILLIS` (120 000 ms, la marge que `BackupService` prend pour ses deltas) au lieu de `0`. Avant,
+  un document dont l'`updatedAt` est posé en Java avant l'écriture, mais dont la transaction est validée après la date du
+  passage, n'était vu ni par ce passage ni par le suivant (qui ne regarde qu'après la date du précédent) : cette version
+  n'entrait jamais dans le journal. Maintenant le passage suivant remonte de 2 minutes avant le marqueur et la retrouve.
+- Contrepartie : chaque passage relit les documents de la fenêtre, et fait une requête par collection sur le journal
+  (les entrées de la collection enregistrées depuis le début de la fenêtre, servies par l'index existant
+  `{collectionName, recordedAt}`, sans nouvel index ; le premier passage incrémental après un instantané `FULL` ou un
+  `resetMarker` parcourt toutes les entrées de l'instantané) pour ne pas journaliser de nouveau une version déjà présente.
+  Les clés de la fenêtre sont gardées en mémoire pendant le passage et le recouvrement n'a pas de limite haute. Une version
+  est identifiée par (`collectionName`, `sourceId`, `sourceUpdatedAt`) et comparée au contenu stocké (`data`, lu pour les
+  seuls documents dont la version est connue) : un contenu identique (même avec les champs dans un autre ordre) n'est pas
+  journalisé de nouveau, un contenu différent sous la même clé (écriture qui ne change pas `updatedAt`) l'est. Le
+  journal garde une entrée par version et par contenu, quelle que soit la position du marqueur ; `ChangeJournalReport` et
+  le marqueur comptent les entrées écrites, pas les documents relus. La vérification n'est pas atomique et aucun index
+  unique ne la garde : deux passages simultanés qui lisent le journal avant que l'un ait écrit peuvent écrire la même
+  version tous les deux (un journal déjà écrit peut aussi contenir des doublons). Une écriture validée plus de 2 minutes
+  après son `updatedAt` reste manquée : élargir le recouvrement si les transactions peuvent durer plus longtemps.
+- `InitialCapture.SKIP` : un document daté dans le recouvrement avant le passage qui saute est journalisé par le passage
+  suivant (une écriture validée après le passage ne se distingue pas d'un document déjà là).
+- Pour garder la sélection exacte d'avant : `engine.setSafetyOverlapMillis(0)` (le setter marche toujours, `0` compris),
+  avec la perte décrite ci-dessus.
+
 ## Prochaine version (après v0.54.4) - `RightRoleMapper` : le niveau du rôle compte (CHANGEMENT DE COMPORTEMENT)
 
 - `RightRoleMapper.generateRights(roles)` limite maintenant les droits d'un rôle par le niveau de ce rôle (ET binaire

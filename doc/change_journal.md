@@ -40,7 +40,7 @@ job of the [purge](#retention-purge), run separately.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `collectionName` | `String` | name of the journalized source collection (unique index) |
-| `lastSavedAt` | `Date` | upper bound of the last successful capture — the next run starts strictly after it |
+| `lastSavedAt` | `Date` | upper bound of the last successful capture — the next run starts after it, minus the [safety overlap](#time-bounds) |
 | `lastRunAt` | `Date` | date of the last successful run for this collection |
 | `lastCount` | `long` | number of entries written by the last run |
 | `totalCount` | `long` | cumulated number of entries written for this collection |
@@ -122,22 +122,52 @@ either — it is simply retried at the next run.
 
 | Setter | Default | Effect |
 |--------|---------|--------|
-| `setInitialCapture(FULL\|SKIP)` | `FULL` | what the very first capture of a collection does: a full snapshot, or nothing but setting the marker |
-| `setSafetyOverlapMillis(long)` | `0` | widens the lower bound of the selection — see below |
+| `setInitialCapture(FULL\|SKIP)` | `FULL` | what the very first capture of a collection does: a full snapshot, or nothing but setting the marker (with `SKIP`, a document stamped inside the overlap before that run is journalized by the next run: it may be a late commit, which cannot be told apart) |
+| `setSafetyOverlapMillis(long)` | `120000` (2 minutes, `DEFAULT_SAFETY_OVERLAP_MILLIS`) | widens the lower bound of the selection — see below |
 | `setBatchMaxDocuments(int)` | `1000` | maximum number of entries per `insertMany` |
 | `setBatchMaxBytes(int)` | `8 MiB` | maximum accumulated serialized size per `insertMany` |
 
 ### Time bounds
 
 The run date is frozen **before** reading anything and used as the upper bound of the selection
-(`updatedAt > marker` and `updatedAt <= runDate`). A document modified while the run is in progress
-is therefore dated after the bound: it is captured by the next run instead of being lost — and
-never captured twice.
+(`updatedAt > marker - overlap` and `updatedAt <= runDate`); it becomes the marker once the collection
+is written.
 
-`setSafetyOverlapMillis(n)` subtracts `n` milliseconds from the marker when selecting. It is useful
-when the `updatedAt` dates are produced by several hosts whose clocks may drift: a document dated a
-few milliseconds in the past of the marker would otherwise be missed. The price is duplicated
-entries for the documents modified inside the window — harmless in an append-only journal.
+`updatedAt` is stamped in Java **before** the write, not when its transaction commits (a MongoDB
+transaction lives up to 60 s by default). A document stamped at `t0` and committed at `t0 + 2 s` is
+invisible to a run dated `t0 + 10 ms`, and the next run, which only looks after that run date, would
+never select it. The safety overlap closes that hole: `setSafetyOverlapMillis(n)` subtracts `n`
+milliseconds from the marker when selecting, **2 minutes by default** (the margin the
+[delta backup](backup.md) uses for the same reason). It also covers the documents dated by several
+hosts whose clocks drift.
+
+What the overlap costs: every run re-reads the documents of the window, and, to avoid journalizing
+them again, makes **one query per collection** on the journal for the versions it knows (the entries of
+the collection recorded since the start of the window, served by the `{collectionName, recordedAt}`
+index: no new index). That query reads the window, except for the first incremental run after a `FULL`
+snapshot or after `resetMarker`, which walks **every** entry of the snapshot of the collection (they were
+all recorded after the start of the window). The keys of the window are held in memory during a run, and
+the overlap has no upper limit: a very wide one makes a bigger window to read and to hold.
+
+A selected document whose version (`collectionName`, `sourceId`, `sourceUpdatedAt`) is already in the
+journal is compared with what is stored: if the serialized content is the same (the same document, even
+with its fields written in another order), it is **skipped**; if it differs (a write that did not move
+`updatedAt`, like `DirectData` or the raw driver), it is a new version and is journalized. The stored
+content is read for the documents whose version is known only, by batches. So the journal holds one entry
+per version and content, whatever the position of the marker (a run that finishes late and puts the marker
+back, or a run that failed after writing, does not make its entries written again), and the counts of
+the [report](#report) (`capturedByCollection()`, `totalCaptured()`, and the marker's `lastCount` /
+`totalCount`) are the entries actually written, not the documents selected. This check runs whenever a
+marker exists, also with `setSafetyOverlapMillis(0)`.
+
+One limit of that check: it is not atomic, and no unique index backs it (journals written by earlier
+versions may already hold duplicates), so two runs at the same time that read the journal before either
+has written can both write the same version.
+
+What it does not cover: a write committed later than the overlap after its stamp (a transaction
+longer than two minutes) is still missed. Widen the overlap with `setSafetyOverlapMillis` if your
+transactions can live longer. `setSafetyOverlapMillis(0)` gives an exact selection, with
+that loss.
 
 ### Markers
 
