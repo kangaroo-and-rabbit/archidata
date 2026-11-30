@@ -214,6 +214,51 @@
   archive qui ne contient que des médias) renvoie toujours `true` sans rien restaurer, et écrit maintenant un WARN qui
   nomme l'archive et la collection.
 
+## Prochaine version (après v0.54.4) - Change streams : un listener qui ne rend pas la main ne bloque plus le gestionnaire (CHANGEMENT DE COMPORTEMENT)
+
+- `stop()` se termine en un temps borné : il attend 10 s au plus les listeners, puis au moins 1 s la fin des autres
+  workers, puis ferme le client qu'il possède (10 s ne bornent donc pas l'appel entier). Avant, il attendait sans limite le verrou que tient
+  un listener en cours, avant même la logique « attendre 5 s puis interrompre » que sa javadoc annonçait. Désormais :
+  il demande l'arrêt à tous les workers (un événement lu à partir de là n'est plus distribué), attend 5 s les listeners
+  en cours, puis interrompt les workers ; un listener bloqué dans un appel interruptible reçoit une
+  `InterruptedException`. S'il rend la main avec le drapeau d'interruption levé, l'événement n'est remis à aucun
+  listener suivant et ne devient pas la position du worker. Un listener qui ignore l'interruption est abandonné 5 s
+  plus tard : le gestionnaire est arrêté sans lui, une seule ERROR nomme sa collection, et une fois revenu il ne
+  distribue plus rien. Au retour de `stop()`, le démarrage en cours à son appel est toujours arrêté (un démarrage fait
+  entre-temps par un autre appel, après qu'un autre `stop()` a arrêté celui-ci, ne l'est pas). Un appelant dont le
+  thread est interrompu obtient l'arrêt mais n'attend pas la fin des workers (son drapeau reste levé). `stop()`
+  oubliait déjà les positions : l'événement en cours n'est pas redistribué après un nouveau `start(...)`.
+- Les autres méthodes qui modifient le gestionnaire (`start(...)` sans changement de mode, `watchCollection(...)`,
+  `watch(nom).start()`, `unwatchCollection(...)`, `watchAllCollections()`, `unwatchAllCollections()`,
+  `registerListener(...)`, `register()`, `unregisterListener(...)`, `clearAllListeners()`) attendent le verrou 10 s
+  au plus, puis lèvent une `IllegalStateException` qui nomme la méthode et les collections dont un listener tourne,
+  sans rien modifier. Avant, elles attendaient sans limite, et comme le verrou n'est pas équitable, une telle attente
+  bloquait aussi la distribution des événements de toutes les autres collections : celle-ci reprend maintenant dès que
+  l'appel abandonne. Tant qu'un listener abandonné par `stop()` n'a pas rendu la main, un nouveau `start(...)` échoue
+  de la même façon. `watchCollection(a, b, ...)` et `watchAllCollections()` prennent le verrou une seule fois : elles
+  surveillent toutes leurs collections ou aucune, et n'attendent que 10 s en tout (avant, une fois par collection, et
+  les flux s'ouvrent maintenant en parallèle).
+- `start(..., autreMode)` sur un gestionnaire lancé l'arrête d'abord exactement comme `stop()`, sans attendre le verrou
+  avant, donc interrompt les listeners encore en cours après 5 s (avant, un listener en cours le faisait attendre sans
+  limite). Il lit ensemble, sous le verrou de lecture, si le gestionnaire tourne, son mode et le numéro de son
+  démarrage, et son arrêt ne s'applique qu'à ce démarrage : si un autre appel l'a arrêté entre-temps (et peut-être
+  redémarré, avec des listeners enregistrés depuis), il n'arrête rien et relit l'état. Si le redémarrage ne peut pas
+  prendre le verrou, `start` lève une `IllegalStateException` dont le message dit l'état du gestionnaire à ce moment :
+  aussitôt (environ 10 s après l'appel) quand des listeners abandonnés par un arrêt tiennent le verrou, le
+  gestionnaire est alors arrêté, ses listeners et positions oubliés, et le message nomme les collections de ces
+  listeners (rappeler `start(...)` et réenregistrer les listeners une fois qu'ils ont rendu la main) ; sinon après 10 s
+  de plus, en disant si le gestionnaire est arrêté ou a été redémarré par un autre appel.
+- `watchCollection(a, b, ...)` (et `watch(nom).start()`) vérifie tous les noms avant de surveiller la première
+  collection : un nom vide lève une `IllegalArgumentException` et laisse toutes les collections de l'appel non
+  surveillées. Avant, sur un gestionnaire lancé, celles qui le précédaient restaient surveillées ; sur un gestionnaire
+  arrêté, ce nom était accepté sans effet et l'appel échoue maintenant. Un nom `null` levait déjà une
+  `NullPointerException` avant toute collection.
+- `start(DbConfig, ...)` ne présente plus une `IllegalStateException` du gestionnaire comme un échec de connexion
+  (`DataAccessException`) : elle remonte telle quelle, le client créé est fermé.
+- À faire : un listener qui bloque doit le faire dans un appel interruptible et laisser passer l'interruption
+  (rétablir le drapeau quand il attrape `InterruptedException`) ; un appel du gestionnaire qui peut tomber sur un
+  listener lent doit traiter l'`IllegalStateException`.
+
 ## Prochaine version (après v0.54.4) - Change streams : appels du gestionnaire depuis un listener (CHANGEMENT DE COMPORTEMENT)
 
 - Un listener (ou un filtre client) qui appelle une méthode de `ChangeNotificationManager` modifiant son état reçoit

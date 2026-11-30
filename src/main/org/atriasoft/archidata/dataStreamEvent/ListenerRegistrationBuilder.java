@@ -168,7 +168,8 @@ public class ListenerRegistrationBuilder {
 	 * </p>
 	 *
 	 * @throws IllegalStateException if called from a listener or a client filter (see
-	 *             {@link ChangeNotificationListener})
+	 *             {@link ChangeNotificationListener}), or when the listeners running do not return within 10 s (nothing is
+	 *             changed then)
 	 */
 	public void register() {
 		this.manager.registerListenerInternal(ChangeNotificationManager.BUILDER_REGISTER, this.listener,

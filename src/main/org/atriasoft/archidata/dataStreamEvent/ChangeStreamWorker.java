@@ -79,8 +79,12 @@ public class ChangeStreamWorker implements Runnable {
 	private final FullDocument fullDocumentMode;
 	private final List<Bson> pipeline;
 
-	// Written by stop() (any thread, the manager calls it with its write lock held), read by the worker thread. Volatile.
+	// Written by stop() (any thread: the manager calls it with its write lock held, and its own stop() also without the
+	// lock, before it waits for the lock), read by the worker thread and by the manager's notifyChange(). Volatile.
 	private volatile boolean running = true;
+	// The thread that runs run(), null before and after: written by the worker thread only, read by interrupt() on the
+	// thread of the manager's stop(). Volatile.
+	private volatile Thread runner = null;
 	// Written by the worker thread only (runLoop, watchChangeStream() when the stream opens, and run() when an Error
 	// ends it), read by any thread through getStatus(). Volatile.
 	private volatile WorkerStatus status = WorkerStatus.STARTING;
@@ -195,6 +199,7 @@ public class ChangeStreamWorker implements Runnable {
 	 */
 	@Override
 	public void run() {
+		this.runner = Thread.currentThread();
 		try {
 			runLoop();
 		} catch (final Error e) {
@@ -212,6 +217,7 @@ public class ChangeStreamWorker implements Runnable {
 			}
 			throw e;
 		} finally {
+			this.runner = null;
 			this.firstOpenAttemptDone.countDown();
 			this.ended.countDown();
 		}
@@ -398,6 +404,21 @@ public class ChangeStreamWorker implements Runnable {
 	}
 
 	/**
+	 * Interrupts the thread of the worker while {@link #run()} runs, nothing before or after. Called by the manager's
+	 * {@code stop()} on a worker it asked to stop: a listener blocked in an interruptible call (a wait, an interruptible
+	 * I/O) returns, and the manager does not dispatch the event further. The thread is read once: when {@code run()}
+	 * returns between that read and the interrupt, the interrupt reaches the pool thread after the worker, either idle
+	 * (the pool clears the flag before its next task) or running another worker of the same pool, which belongs to the
+	 * same stopping manager.
+	 */
+	void interrupt() {
+		final Thread thread = this.runner;
+		if (thread != null) {
+			thread.interrupt();
+		}
+	}
+
+	/**
 	 * Waits until the first attempt to open the change stream is over.
 	 *
 	 * @param timeout the maximum time to wait
@@ -419,6 +440,15 @@ public class ChangeStreamWorker implements Runnable {
 	 */
 	boolean awaitEnd(final long timeout, final TimeUnit unit) throws InterruptedException {
 		return this.ended.await(timeout, unit);
+	}
+
+	/**
+	 * Tells whether the worker has ended (its {@link #run()} returned), without waiting.
+	 *
+	 * @return true when the worker has ended
+	 */
+	boolean hasEnded() {
+		return this.ended.getCount() == 0;
 	}
 
 	/**

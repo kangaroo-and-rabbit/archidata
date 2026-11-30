@@ -187,8 +187,11 @@ public class CollectionWatchBuilder {
 	 * This method only configures the server-side filtering.
 	 * </p>
 	 *
+	 * @throws IllegalArgumentException if the collection name is not a valid collection name (empty); nothing is
+	 *             changed then
 	 * @throws IllegalStateException if called from a listener or a client filter (see
-	 *             {@link ChangeNotificationListener})
+	 *             {@link ChangeNotificationListener}), or when the listeners running do not return within 10 s (nothing is
+	 *             changed then)
 	 */
 	public void start() {
 		this.manager.startWatchingCollection(this.collectionName, this.fullDocumentMode,

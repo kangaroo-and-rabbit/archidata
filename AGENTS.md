@@ -218,7 +218,13 @@ Each point was checked against the code; the doc page gives the details.
   that collection (status `STOPPED`, until `unwatchCollection` then `watchCollection`), an
   `Exception` does not; `start()` and `registerListener()` return once the
   change streams are open (a write made after them is notified), `stop()` once its workers have
-  ended; `stop()` clears the listeners and the resume tokens (register them again after a restart).
+  ended, the run always stopped: it waits 10 s at most for the listeners (interrupting one still
+  running 5 s after its call, leaving behind one that ignores the interrupt), then at least 1 s for
+  the workers, then closes an owned client, so 10 s is not a bound on the whole call; while a listener does not return,
+  every other call that changes the manager gives up after 10 s with an `IllegalStateException` and
+  changes nothing, except `start(otherMode)`, which stops the manager first like `stop()` and, when
+  that stop leaves a listener behind, throws saying the manager is now stopped;
+  `stop()` clears the listeners and the resume tokens (register them again after a restart).
   See `doc/change_stream.md`.
 - **Cron** (`CronScheduler`): the syntax is Unix (Vixie) cron: `*/n` starts at the minimum of
   the field, Sunday is 0 or 7, day-of-month and day-of-week combine with OR. Names (`MON`,

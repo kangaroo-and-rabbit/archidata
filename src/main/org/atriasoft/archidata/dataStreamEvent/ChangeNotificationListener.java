@@ -21,7 +21,15 @@ package org.atriasoft.archidata.dataStreamEvent;
  * <p>
  * To change the manager from a listener, hand the call to another thread and return: the call runs once the listener
  * returned. A listener that waits for that other thread is not detected: the call waits for the listener, which waits
- * for the call, and both stay blocked.
+ * for the call, until the call gives up after 10 s with an {@link IllegalStateException} ({@code stop()} interrupts the
+ * listener after 5 s instead, see {@link ChangeNotificationManager#stop()}). Meanwhile the collection of the listener
+ * receives nothing, and the other collections neither.
+ * </p>
+ *
+ * <p>
+ * The interrupt flag of the thread is the stop signal: a listener that returns with the flag set, while the manager
+ * stops, ends the dispatch of its event, which reaches no further listener. A listener that blocks should do it in an
+ * interruptible call and let the interrupt go (restore the flag when it catches {@link InterruptedException}).
  * </p>
  */
 @FunctionalInterface

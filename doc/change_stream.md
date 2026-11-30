@@ -62,7 +62,10 @@ MongoDB  ──change stream──>  ChangeStreamWorker (1 thread per collection
 ```
 
 - **One singleton manager.** `ChangeNotificationManager.getInstance()`. State is protected by a
-  `ReentrantReadWriteLock`; registration is safe from any thread.
+  `ReentrantReadWriteLock`; registration is safe from any thread. The listeners run with its read
+  lock held, the methods that change the manager take its write lock, and the lock is not fair: a
+  call waiting for the write lock also holds back the dispatch of every collection. So no call waits
+  without bound for a listener that does not return (see **A listener that does not return**).
 - **One worker per watched collection.** Each `ChangeStreamWorker` is a `Runnable` submitted to a
   cached thread pool created by `start(...)`. The thread is named `ChangeStreamWorker_<collection>`.
 - **A collection is watched when** a listener is registered for it, when `watchCollection(...)` /
@@ -114,7 +117,52 @@ MongoDB  ──change stream──>  ChangeStreamWorker (1 thread per collection
   (not `start()` nor `register()`). To change the manager from a listener, hand the call to another
   thread and return: the call runs once the listener has returned. A listener that waits for that
   thread is not detected (the call is made on another thread): the call waits for the listener and
-  the listener for the call.
+  the listener for the call, until the call gives up after 10 s (`stop()` interrupts the listener
+  instead, see below).
+- **A listener that does not return** keeps the read lock, so its collection receives nothing more.
+  It no longer blocks the manager for good:
+  - every method that changes the manager, except `stop()` and a `start(...)` that changes the mode
+    (see below), waits 10 s at most for the write lock,
+    then throws an `IllegalStateException` that names the method and the collections whose listeners
+    are running, and changes nothing. A call takes the lock once: `watchCollection(a, b)` and
+    `watchAllCollections()` watch all their collections or none, and wait 10 s at most in all. While
+    such a call waits, the lock (not fair) also holds back the dispatch of the other collections; it
+    goes on as soon as the call gives up.
+  - `stop()` always gets through, and the run current at its call is always stopped when it returns
+    (a call of the manager holds the write lock only for the few milliseconds of a change of state,
+    never while it waits for something). It asks every worker to stop (an event read from then on is not
+    dispatched), waits 5 s for the listeners running, then interrupts the workers: a listener blocked
+    in an interruptible call (`Thread.sleep`, `Object.wait`, `BlockingQueue.take`, a lock or latch
+    wait) gets an `InterruptedException`. Once that listener returns with the interrupt flag of its
+    thread set (it restores the flag it caught), the event reaches no further listener and does not
+    become the worker's position, and the stop goes on as usual. A listener that ignores the interrupt
+    (it clears the flag, or blocks in an uninterruptible I/O) is left behind 5 s later: `stop()` stops
+    the manager without it and logs one ERROR naming its collection, 10 s after its call. Once it
+    returns, that listener's event reaches no further listener. Until it returns, it keeps the read
+    lock: every other method that changes the manager, a new `start(...)` included, gives up after
+    10 s.
+  - The 10 s bound the wait for the listeners, not the whole `stop()`: the other workers then get at
+    least 1 s more to end (a healthy worker may still be closing its stream; an ERROR names the ones
+    still running after it), and closing a client the manager owns comes on top. A caller whose
+    thread is interrupted still gets the manager stopped, but does not wait for the workers to end
+    (they are interrupted and end on their own; its interrupt flag stays set). A run started by
+    another call after another `stop()` ended this one is not stopped.
+  - `start(..., otherMode)` on a running manager stops it first, exactly as `stop()` and without
+    waiting for the lock before: it interrupts the listeners still running after 5 s, then starts
+    again. It reads whether the manager runs, its mode and the number of its run together (under the
+    read lock, taken without queuing), and its stop applies to that run only: if another call
+    stopped it meanwhile (and maybe started a new run, with listeners registered since), it stops
+    nothing and reads the state again. When the lock cannot be taken to start again, the start throws
+    an `IllegalStateException` whose message says the state of the manager at that time: at once
+    (about 10 s after its call) when listeners left behind by a stop still hold the lock, then the
+    manager is stopped, its listeners and positions forgotten, and the message names the collections
+    of those listeners (call `start(...)` again, and register the listeners again, once they have
+    returned); after 10 s more otherwise, saying whether the manager is stopped or was started again
+    by another call.
+  - The positions: `stop()` forgets them in every case, so the event a listener was handling is not
+    delivered again after a new `start(...)` (the new streams start from now). `unwatchCollection(...)`
+    and the other calls never save a position while a listener runs: they wait for it, or give up and
+    change nothing, so the position saved is still the last event dispatched in full.
 - **Resume tokens.** The worker keeps the token of the last event it read: if its stream errors it
   re-opens with `resumeAfter(token)`. When `unwatchCollection(...)` stops a worker, the manager saves
   another position: the token of the last event **dispatched** to the listeners (it moves once they
@@ -162,10 +210,14 @@ MongoDB  ──change stream──>  ChangeStreamWorker (1 thread per collection
   positions, get past it (the new workers start from the time their streams open).
 - **Stopping.** A worker reads its stream with `tryNext()`: a `getMore` with no change returns after
   the server's await time (1 s by default), and the worker then sees it was stopped. `stop()` waits
-  for every worker to end (so about 1 s), interrupts the ones still running after 5 s (a listener
-  that does not return), waits 5 s more and logs an ERROR naming the ones left. An event a stopped
-  worker still reads is never dispatched (the manager checks that the worker is still the one of its
-  collection), so `stop()` then `start()` is safe, even right away in the same JVM.
+  for every worker to end (so about 1 s), interrupts the ones still running 5 s after its call (a
+  listener that does not return, see above), waits until 10 s after its call and logs one ERROR
+  naming the listeners left behind. The other workers get at least 1 s more to end; a worker blocked
+  elsewhere (an uninterruptible read of its stream) gets an ERROR of its own. The wait for the
+  listeners is bounded to 10 s, the whole call to about 11 s plus the closing of an owned client,
+  and the run is stopped in every case. An event a stopped worker still reads is never
+  dispatched (the manager checks that the worker is still the one of its collection and was not asked
+  to stop), so `stop()` then `start()` is safe, even right away in the same JVM.
 - **Two kinds of filtering.** Server-side (`CollectionWatchBuilder`, an aggregation `$match`
   pipeline) reduces network traffic but is attached to the collection, not to a listener.
   Client-side (`ListenerRegistrationBuilder`, a `Predicate<ChangeEvent>`) is per listener and can
@@ -183,16 +235,16 @@ Lifecycle:
 |---|---|
 | `static getInstance()` | the singleton |
 | `start(MongoDatabase)` | mode `DEFAULT` |
-| `start(MongoDatabase, FullDocument)` | throws `IllegalArgumentException` on `null`. If already running with the same mode: no-op. With another mode: `stop()` then restart, which **clears all listeners**. With listeners already registered, returns once their streams are open (at most 10 s) |
-| `start()`, `start(DbConfig)`, `start(DbConfig, FullDocument)` | build and own a `MongoClient`; throw `DataAccessException`. If already running with the same mode, the new client is closed and the manager keeps its own |
-| `stop()` | stops the workers and clears workers, listeners and resume tokens, then waits for the workers to end (about 1 s; interrupt after 5 s, ERROR after 5 s more), closes an owned client, resets the global mode to `UPDATE_LOOKUP` |
+| `start(MongoDatabase, FullDocument)` | throws `IllegalArgumentException` on `null`. If already running with the same mode: no-op. With another mode: `stop()` then restart, which **clears all listeners** (and interrupts the listeners still running after 5 s, as `stop()`). The stop applies to the run read at the call only (a run started meanwhile by another call is kept). With listeners already registered, returns once their streams are open (at most 10 s). Throws `IllegalStateException` from a listener, after 10 s when a listener does not return and the mode is the same (nothing changed), or when after the stop of a mode change it cannot take the lock to start again (at once, about 10 s after the call, when listeners left behind by a stop hold it; the message says the state then, e.g. the manager **stopped**) |
+| `start()`, `start(DbConfig)`, `start(DbConfig, FullDocument)` | build and own a `MongoClient`; throw `DataAccessException` when the client cannot be created, and the `IllegalStateException` of the row above as is (the new client is then closed). If already running with the same mode, the new client is closed and the manager keeps its own |
+| `stop()` | stops the workers and clears workers, listeners and resume tokens, then waits for the workers to end (about 1 s; interrupt 5 s after the call, a listener that ignores the interrupt left behind with an ERROR 10 s after it, then at least 1 s more for the other workers), closes an owned client, resets the global mode to `UPDATE_LOOKUP`. 10 s bound the wait for the listeners, not the whole call. Throws `IllegalStateException` only when called from a listener |
 | `isRunning()` | |
 
 Collections:
 
 | Method | Notes |
 |---|---|
-| `watchCollection(String...)` | starts a worker per collection (if running) |
+| `watchCollection(String...)` | starts a worker per collection (if running), all or none: every name is checked first (`NullPointerException`, `IllegalArgumentException` for an empty one), and the lock is taken once |
 | `unwatchCollection(String)` | stops the worker and removes its server-side pipeline; listeners stay registered |
 | `watchAllCollections()` | every collection except `system.*`; `IllegalStateException` before `start` |
 | `unwatchAllCollections()` | |
@@ -347,6 +399,11 @@ carries the raw document, `@DataNotRead` fields included.
   [change journal](change_journal.md) if you need history.
 - **Slow listeners block their collection.** Dispatch is synchronous on the worker thread; push
   heavy work to an executor.
+- **A listener that does not return** makes every other call that changes the manager fail after
+  10 s (`IllegalStateException`), and the other collections wait during those calls. `stop()` still
+  gets through, waiting 10 s at most for it and interrupting it; block only in interruptible calls, and let the
+  interrupt go (restore the flag you catch). See
+  [A listener that does not return](#concepts-and-architecture).
 - **A listener that registers, unwatches or stops** gets an `IllegalStateException`: hand the call
   to another thread and return without waiting for it (see
   [A listener cannot change the manager](#concepts-and-architecture)).
@@ -390,6 +447,22 @@ used by the other integration tests (`ConfigureDb.configure()`):
   client filter that calls `unwatchCollection()`, get an `IllegalStateException` naming the method,
   change nothing, and their worker dispatches the next event; the methods that take no lock work
   from a listener.
+- `TestChangeStreamStuckListener` (about 50 s: it waits the real delays): `stop()`
+  waits 5 s for a listener blocked in a wait, interrupts it, and returns before the forced delay,
+  without dispatching the event to the next listener nor again after a new start; a listener that
+  ignores the interrupt is left behind 10 s after the call, with one ERROR naming its collection, and
+  reaches no listener once released, after which the manager starts again; a `start()` with another
+  mode that leaves such a listener behind fails 10 s after its call with a message saying the manager
+  is stopped and naming the collection, and the manager is stopped with no listener; while a listener
+  does not return, `registerListener()`, `unwatchCollection()`, `clearAllListeners()`, `start()` and
+  `watchCollection(a, b)` called from other threads give up after 10 s with an exception naming the
+  method and the collection, and change nothing (neither `a` nor `b` is watched), and an event of
+  another collection held back behind them is delivered as soon as they give up; a `start()` with
+  another mode held (by a log appender) between its read of the run and its stop, while another call
+  changes the mode and registers a listener, stops nothing: the listener of the new run gets its
+  events; `watchCollection(a, "", b)` throws before watching `a`. Both test classes carry a class-level `@Timeout` for their tests, and one on each lifecycle
+  method (the class-level one does not cover them), for the `start()` and `stop()` those call: a
+  regression fails them instead of hanging the build.
 - `TestHelper`: polling helpers (`waitForEvents`, `waitForCondition`,
   `waitForStreamInitialization`) used instead of `Thread.sleep`.
 
