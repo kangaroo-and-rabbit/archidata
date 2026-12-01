@@ -240,9 +240,12 @@
   les flux s'ouvrent maintenant en parallèle).
 - `start(..., autreMode)` sur un gestionnaire lancé l'arrête d'abord exactement comme `stop()`, sans attendre le verrou
   avant, donc interrompt les listeners encore en cours après 5 s (avant, un listener en cours le faisait attendre sans
-  limite). Il lit ensemble, sous le verrou de lecture, si le gestionnaire tourne, son mode et le numéro de son
-  démarrage, et son arrêt ne s'applique qu'à ce démarrage : si un autre appel l'a arrêté entre-temps (et peut-être
-  redémarré, avec des listeners enregistrés depuis), il n'arrête rien et relit l'état. Si le redémarrage ne peut pas
+  limite). Il lit, sous le verrou de lecture, si le gestionnaire tourne, son mode et le numéro de son démarrage ; cette
+  lecture n'est qu'une indication (un arrêt forcé ou `setDefaultFullDocumentMode` peuvent la changer pendant qu'il lit),
+  vérifiée sous verrou avant d'agir : son arrêt ne s'applique qu'à ce démarrage (si un autre appel l'a arrêté
+  entre-temps, et peut-être redémarré avec des listeners enregistrés depuis, il n'arrête rien et relit l'état), et le
+  redémarrage revérifie l'état sous le verrou d'écriture. Deux `start(...)` de modes différents appelés en même temps
+  démarrent chacun au plus une fois et le dernier l'emporte, comme deux appels successifs. Si le redémarrage ne peut pas
   prendre le verrou, `start` lève une `IllegalStateException` dont le message dit l'état du gestionnaire à ce moment :
   aussitôt (environ 10 s après l'appel) quand des listeners abandonnés par un arrêt tiennent le verrou, le
   gestionnaire est alors arrêté, ses listeners et positions oubliés, et le message nomme les collections de ces

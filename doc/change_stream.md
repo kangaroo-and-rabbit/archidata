@@ -146,13 +146,22 @@ MongoDB  ──change stream──>  ChangeStreamWorker (1 thread per collection
     still running after it), and closing a client the manager owns comes on top. A caller whose
     thread is interrupted still gets the manager stopped, but does not wait for the workers to end
     (they are interrupted and end on their own; its interrupt flag stays set). A run started by
-    another call after another `stop()` ended this one is not stopped.
+    another call after another `stop()` ended this one is not stopped. A `stop()` that finds the run
+    already stopped by another call, a `stop()` running at the same time included, returns as soon as
+    it sees it, without waiting for the workers of that other call (it logs at DEBUG; only a `stop()`
+    of a manager that was not running at all logs a WARN).
   - `start(..., otherMode)` on a running manager stops it first, exactly as `stop()` and without
     waiting for the lock before: it interrupts the listeners still running after 5 s, then starts
-    again. It reads whether the manager runs, its mode and the number of its run together (under the
-    read lock, taken without queuing), and its stop applies to that run only: if another call
-    stopped it meanwhile (and maybe started a new run, with listeners registered since), it stops
-    nothing and reads the state again. When the lock cannot be taken to start again, the start throws
+    again. It reads whether the manager runs, its mode and the number of its run under the read lock
+    (taken without queuing). That read is a hint, not a consistent snapshot: a stop that gave up
+    waiting for a listener clears the state under the read lock too, and `setDefaultFullDocumentMode`
+    writes the mode without any lock. Nothing is done on it without a check under a lock: its stop
+    applies to the run read only (if another call stopped that run meanwhile, and maybe started a new
+    one with listeners registered since, it stops nothing and reads the state again), and the start
+    checks the state again under the write lock. Two `start(...)` with different modes called at the
+    same time each start the manager at most once, and the mode of the last one to start wins: a
+    `start(...)` with another mode may stop, listeners included, the run another caller has just
+    started, as two calls made one after the other would. When the lock cannot be taken to start again, the start throws
     an `IllegalStateException` whose message says the state of the manager at that time: at once
     (about 10 s after its call) when listeners left behind by a stop still hold the lock, then the
     manager is stopped, its listeners and positions forgotten, and the message names the collections

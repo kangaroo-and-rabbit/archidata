@@ -539,17 +539,17 @@ public class TestChangeStreamStuckListener {
 				}
 			}
 		};
+		final AtomicReference<Throwable> failure = new AtomicReference<>();
+		final Thread starter = new Thread(() -> {
+			try {
+				manager.start(database, FullDocument.DEFAULT);
+			} catch (final Throwable e) {
+				failure.set(e);
+			}
+		}, starterName);
 		holder.start();
 		this.managerLogger.addAppender(holder);
 		try {
-			final AtomicReference<Throwable> failure = new AtomicReference<>();
-			final Thread starter = new Thread(() -> {
-				try {
-					manager.start(database, FullDocument.DEFAULT);
-				} catch (final Throwable e) {
-					failure.set(e);
-				}
-			}, starterName);
 			starter.start();
 			Assertions.assertTrue(held.await(WAIT_SECONDS, TimeUnit.SECONDS), "the start never read the run to stop");
 
@@ -571,7 +571,10 @@ public class TestChangeStreamStuckListener {
 			Assertions.assertEquals(next, received.poll(WAIT_SECONDS, TimeUnit.SECONDS),
 					"the listener of the new run does not get the event written");
 		} finally {
+			// Released and joined here too: a starter left running when the test fails early could start the manager
+			// again during the stop of @AfterEach (join() of a thread never started returns at once)
 			resume.countDown();
+			starter.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
 			this.managerLogger.detachAppender(holder);
 			holder.stop();
 		}

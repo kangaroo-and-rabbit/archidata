@@ -89,18 +89,22 @@ import com.mongodb.client.model.changestream.FullDocument;
  * </p>
  *
  * <p>
- * Which state the lock guards (the fields repeat it): every change of the state, the workers, the
- * listeners, the pipelines, the resume tokens, {@code database}, {@code executorService} and
- * {@code ownedMongoClient} is made with the write lock held, by {@code start}, {@code stop}, the
- * (un)registration and (un)watch methods, {@code clearAllListeners}. {@code globalFullDocumentMode} is
- * written with the write lock held by {@code start} and {@code stop}, and without it by
- * {@code setDefaultFullDocumentMode}.
- * The read lock is taken only by {@code notifyChange}, on the thread of
- * the worker that delivers an event: the listeners and the client filters run on that thread with the read lock held.
- * A {@code ReentrantReadWriteLock} cannot turn a read hold into a write hold, so a method that takes the write lock,
- * called there, would wait for its own thread forever: it throws an {@link IllegalStateException} instead (the thread
- * holds the read lock, {@code getReadHoldCount() > 0}). The methods a listener may call are the ones that take no lock
- * (see {@link ChangeNotificationListener}).
+ * Which lock each step holds (the fields repeat it). The write lock: every change of the state (the workers, the
+ * listeners, the pipelines, the resume tokens, {@code database}, {@code executorService}, {@code ownedMongoClient},
+ * {@code running} and the run number), by {@code start}, {@code stop}, the (un)registration and (un)watch methods and
+ * {@code clearAllListeners}; except a {@code stop()} that gave up waiting for a listener (see {@link #stop()}): it
+ * clears that state with the read lock and {@code forcedStop} held, which shut every other change out all the same
+ * (only the listeners it leaves behind run along, and their worker, removed, dispatches nothing more).
+ * {@code globalFullDocumentMode} is written by {@code start} and {@code stop} under those locks, and without any lock
+ * by {@code setDefaultFullDocumentMode}.
+ * The read lock: {@code notifyChange}, on the thread of the worker that delivers an event, holds it while the
+ * listeners and the client filters run on that thread; {@code start} ({@code readState()}) and {@code stop} or the
+ * stop of a change of mode ({@code askToStop()}) take it without queuing ({@code tryLock()}) for a few reads and for
+ * the request to the workers to stop; the forced stop above takes it the same way. Only a listener or a client filter
+ * thus calls a public method with the read lock held. A {@code ReentrantReadWriteLock} cannot turn a read hold into a
+ * write hold, so a method that takes the write lock, called there, would wait for its own thread forever: it throws an
+ * {@link IllegalStateException} instead (the thread holds the read lock, {@code getReadHoldCount() > 0}). The methods
+ * a listener may call are the ones that take no lock (see {@link ChangeNotificationListener}).
  * Before it releases the read lock, {@code notifyChange} moves the worker's dispatched position (the token a stop
  * saves) to the event it has just dispatched.
  * The lock is not fair: a writer waiting at the head of its queue also holds back the readers that come after it. So
@@ -120,8 +124,11 @@ import com.mongodb.client.model.changestream.FullDocument;
  * volatile, is read without the lock: {@code database}, by {@code watchAllCollections}.
  * A {@code start(...)} that changes the mode stops the manager before it takes the write lock (a listener that does
  * not return is interrupted instead of making it give up). It reads, in one hold of the read lock taken without
- * queuing ({@code tryLock()}), whether the manager runs, its mode and the number of its run; the stop it decides then
- * applies to that run only: the request to the workers to stop (under the read lock) and the clearing of the state
+ * queuing ({@code tryLock()}), whether the manager runs, its mode and the number of its run. Those reads are a hint,
+ * not a consistent snapshot: a forced stop clears the state under the read lock too, and
+ * {@code setDefaultFullDocumentMode} writes the mode without any lock, so they may change during the read. Nothing is
+ * done on that hint without a check under a lock: the stop it decides applies to the run read only, and the start
+ * checks again under the write lock. The request to the workers to stop (under the read lock) and the clearing of the state
  * (under the write lock, or under the read lock and {@code forcedStop} on a forced stop) each check, with the lock held,
  * that the run is still the current one, and do nothing otherwise. A new run begins only with the write lock held, so
  * none can begin between that check and the change it guards; two clearings of the same run are serialized (write
@@ -134,9 +141,12 @@ import com.mongodb.client.model.changestream.FullDocument;
  * listener is registered. So {@code start(...)}, {@code registerListener(...)}, {@code register()} of a
  * listener builder and {@code watchCollection(...)} return only once the streams of the collections
  * they watch are open (at most 10 s, a warning is logged beyond):
- * a write made after they return is notified. {@code stop()} returns only once its workers have ended
- * (it waits 10 s at most for the listeners, then at least 1 s for the other workers, and an error names the ones still
- * running; closing an owned client comes on top), and an event read by a stopped worker is never
+ * a write made after they return is notified. The {@code stop()} that stops the manager returns only once its workers
+ * have ended (it waits 10 s at most for the listeners, then at least 1 s for the other workers, and an error names the
+ * ones still running; closing an owned client comes on top). A {@code stop()} that finds the run stopped by another
+ * call, a {@code stop()} running at the same time included, returns as soon as it sees it, without waiting for the
+ * workers of that other call; and a caller whose thread is interrupted does not wait for its own. An event read by a
+ * stopped worker is never
  * dispatched, so {@code stop()} then {@code start()} is safe. {@code unwatchCollection(...)} saves the position of
  * the worker: the token of the last event dispatched to the listeners, or of the stream when it was last idle (the
  * read lock makes the dispatch of an event and the move of that position one step for a stop). When the collection
@@ -208,7 +218,8 @@ public class ChangeNotificationManager {
 	private ExecutorService executorService;
 
 	// Workers (one per collection).
-	// Changed (put, remove, clear) only with `lock` held on its write side; read without lock by isWatching(),
+	// Changed (put, remove, clear) only with `lock` held on its write side (on its read side with `forcedStop` by a stop
+	// that gave up waiting for a listener, like every field below cleared by stop()); read without lock by isWatching(),
 	// getWatchedCollections(), getWorkerStatuses() and getCollectionModes() (the ConcurrentHashMap makes each read
 	// safe), and with the read lock by notifyChange(), which compares the worker of the event with the registered one.
 	private final Map<String, ChangeStreamWorker> workers = new ConcurrentHashMap<>();
@@ -244,22 +255,25 @@ public class ChangeNotificationManager {
 	private MongoClient ownedMongoClient;
 
 	// Global FullDocument mode set at startup (applies to all collections).
-	// Written with the write lock held by start() and stop(), and WITHOUT lock by setDefaultFullDocumentMode(); read
+	// Written with the write lock held by start() and stop() (a forced stop: read lock and `forcedStop`), and WITHOUT
+	// lock by setDefaultFullDocumentMode(); read
 	// with the lock held by start() (readState() takes the read side) and startWorkerForCollection(), and WITHOUT lock
 	// by getDefaultFullDocumentMode() (so by getCollectionModes()): volatile.
 	private volatile FullDocument globalFullDocumentMode = FullDocument.UPDATE_LOOKUP;
 
 	// Lifecycle.
-	// Written with the write lock held by start() and stop(); volatile because isRunning() reads it without lock.
+	// Written with the write lock held by start() and stop() (a forced stop: read lock and `forcedStop`); volatile
+	// because isRunning() reads it without lock.
 	private volatile boolean running = false;
 	// Number of the current run, from a start() to the stop() that ends it. Incremented by start() with the write lock
 	// held, before it creates the workers of the run; read with the lock held (either side). A stop applies to the run
 	// it read only: start() decides the stop of a change of mode before it takes the write lock (see stopInternal()).
 	// The lock orders it; an AtomicLong only makes the increment atomic on its own, which SpotBugs checks.
 	private final AtomicLong generation = new AtomicLong(NO_RUN);
-	// Guards the fields above that say so. Write side: every change of state. Read side: notifyChange(), on the worker
-	// threads; readState() and askToStop(), which take it without queuing for a few reads; and a stop() that gave up
-	// waiting for a listener (see stop()). Non-fair: a writer waiting at the head of the queue also holds back new
+	// Guards the fields above that say so. Write side: every change of state, except the clearing of a stop() that gave
+	// up waiting for a listener. Read side: notifyChange(), on the worker threads; readState() and askToStop(), which
+	// take it without queuing for a few reads and the request to the workers to stop; and that forced stop, which clears
+	// the state under it with `forcedStop` held (see stop()). Non-fair: a writer waiting at the head of the queue also holds back new
 	// readers (but not tryLock()), which is why every writer waits for a bounded time.
 	private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 	// Workers whose notifyChange() dispatches an event (past its first check, read lock held): added and removed by
@@ -320,6 +334,14 @@ public class ChangeNotificationManager {
 	 * (the listeners still running are interrupted 5 s after the call, and left behind 5 s later if they ignore it),
 	 * then restarted with the new mode: every listener, resume token and owned client is dropped. When listeners are
 	 * already registered, it returns once the change streams of their collections are open (at most 10 s).
+	 * </p>
+	 *
+	 * <p>
+	 * Concurrent calls: the stop of a change of mode applies to the run this call read only; when another call stopped
+	 * that run meanwhile, it stops nothing and reads the state again. Two {@code start(...)} with different modes called
+	 * at the same time each start the manager at most once, and the mode of the last one to start wins: a
+	 * {@code start(...)} with another mode may stop, listeners included, the run another caller has just started, as two
+	 * calls made one after the other would.
 	 * </p>
 	 *
 	 * @param database The MongoDB database instance to watch for changes
@@ -642,7 +664,9 @@ public class ChangeNotificationManager {
 	 * After stopping, the manager can be restarted by calling start() again: the workers of the stopped
 	 * manager have ended (except one left behind in a listener, see above), and none of them dispatches an event to
 	 * the listeners of the new start. If the manager is not running, this method logs a warning and returns without
-	 * action.
+	 * action. If another call stops the run first (a {@code stop()} running at the same time, or the stop of a
+	 * {@code start(...)} that changes the mode), this one logs at DEBUG and returns as soon as it sees it, without
+	 * waiting for the workers of that other call.
 	 * </p>
 	 *
 	 * <p>
@@ -680,7 +704,7 @@ public class ChangeNotificationManager {
 			if (expected == ANY_RUN) {
 				LOGGER.warn("ChangeNotificationManager is not running");
 			} else {
-				LOGGER.debug("ChangeNotificationManager: the run {} to stop was stopped by another call", expected);
+				logStoppedByAnotherCall(expected);
 			}
 			return false;
 		}
@@ -690,7 +714,7 @@ public class ChangeNotificationManager {
 			// A worker started meanwhile in the same run, by a call that got the lock first, is asked too
 			if (askToStop(stopping, run) == NO_RUN) {
 				// Another call ended the run meanwhile; it waits for its listeners itself
-				LOGGER.warn("ChangeNotificationManager is not running (stopped by another call meanwhile)");
+				logStoppedByAnotherCall(run);
 				return false;
 			}
 			LOGGER.warn(
@@ -713,7 +737,7 @@ public class ChangeNotificationManager {
 			stopped = stopWithoutWaiting(stopping, leftBehind, run);
 		}
 		if (stopped == null) {
-			LOGGER.warn("ChangeNotificationManager is not running (stopped by another call meanwhile)");
+			logStoppedByAnotherCall(run);
 			return false;
 		}
 		// Outside the lock: a stopping worker may be waiting for the read lock to dispatch an event (which
@@ -734,6 +758,17 @@ public class ChangeNotificationManager {
 		LOGGER.info("ChangeNotificationManager stopped in {} ms",
 				TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin));
 		return true;
+	}
+
+	/**
+	 * The log of a stop that finds the run it was to stop already ended by another call, for {@code stop()} and for the
+	 * stop of a change of mode alike: DEBUG, since the other call logs the stop, and the manager may run a newer run.
+	 */
+	private static void logStoppedByAnotherCall(final long run) {
+		LOGGER.debug(
+				"ChangeNotificationManager: the run {} to stop was stopped by another call meanwhile; nothing left to"
+						+ " stop (the manager may run a newer run)",
+				run);
 	}
 
 	/**
