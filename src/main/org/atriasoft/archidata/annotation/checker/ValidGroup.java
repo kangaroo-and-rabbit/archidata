@@ -13,7 +13,7 @@ import java.lang.annotation.Target;
  *
  * <p>The TypeScript/Zod generator appends the group names, without their {@code Group} prefix, to the generated
  * type ({@code GroupRead} adds nothing): {@code @Valid @ValidGroup(GroupCreate.class) User} is generated as
- * {@code UserCreate}. Use it on a data model that has create/update variants (see {@code ApiGenerationMode}),
+ * {@code UserCreate}. Use it on a data model that has create/update variants,
  * not on a request DTO dedicated to one endpoint, whose name would get the suffix twice
  * ({@code UserCreateCreate}).
  */

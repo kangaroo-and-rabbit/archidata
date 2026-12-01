@@ -121,8 +121,8 @@ TsGenerateApi.generateApi(api, Paths.get("front/src/back-api"), true);     // Ty
 PythonGenerateApi.generateApi(api, Paths.get("client/src/my_api"), true);  // Pydantic package
 ```
 OpenAPI: register `api.openApiResource` and call `openApiResource.configure(api, "title", "1.0.0")`
-(serves `GET /openapi/swagger.json`). `@ApiGenerationMode(create = true, update = true)`
-on a model generates `XxxCreate` / `XxxUpdate` types. Docs: `doc/typescript_api_generation.md`,
+(serves `GET /openapi/swagger.json`). The `XxxCreate` / `XxxUpdate` types come from
+`@Valid @ValidGroup(GroupCreate.class)` (or `GroupUpdate`) on the endpoints. Docs: `doc/typescript_api_generation.md`,
 `doc/python_api_generation.md`, `doc/openapi_generation.md`.
 
 ### Errors

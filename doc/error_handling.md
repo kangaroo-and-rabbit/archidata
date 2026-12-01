@@ -77,8 +77,8 @@ generic 500.
 Response shape
 --------------
 
-The body is a serialized `RestErrorResponse` (annotated `@ApiGenerationMode`,
-so the generated TypeScript and Python clients know it) with
+The body is a serialized `RestErrorResponse` (a plain class: the generated
+TypeScript and Python clients know it once an endpoint returns it) with
 `@JsonInclude(NON_NULL)`:
 
 | Field | Type | Meaning |

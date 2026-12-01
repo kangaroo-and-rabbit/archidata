@@ -40,7 +40,7 @@ Summary
 | [`GroupCreate` / `GroupUpdate` / `GroupRead` / `GroupPersistant` / `GroupWithContext`](#validation-groups) | Validation | Marker interfaces used as validation groups. |
 | [Bean Validation (`@NotNull`, `@Null`, `@Size`, ...)](#standard-bean-validation) | Validation | Standard constraints, also read by the generators. |
 | [`@ApiDoc`](#apidoc) | API generation | Description, example, group of a class, field or method. |
-| [`@ApiGenerationMode`](#apigenerationmode) | API generation | Class marker with `read`/`create`/`update` flags that no generator reads. |
+| [`@ApiGenerationMode`](#apigenerationmode) | API generation | Deprecated for removal (since 0.55.0): class marker with `read`/`create`/`update` flags that no generator reads. |
 | [`@ApiReadOnly`](#apireadonly) | API generation | Read-only flag in generated clients; dropped from request bodies and skipped by `update`. |
 | [`@ApiNotNull`](#apinotnull) | API generation | Forces the nullability of a field in generated clients. |
 | [`@ApiOptionalIsNullable`](#apioptionalisnullable) | API generation | Zod `.nullable().optional()` for the given groups. |
@@ -447,7 +447,8 @@ public String login;
 
 ### @ApiGenerationMode
 
-Target: class. Flags `read` (`true`), `create` (`false`), `update` (`false`). **No generator and no server
+Target: class. **Deprecated for removal** (`@Deprecated(since = "0.55.0", forRemoval = true)`): remove it from
+your classes, there is no replacement. Flags `read` (`true`), `create` (`false`), `update` (`false`). **No generator and no server
 code reads these flags**: the annotation is copied into the generator model and nothing else, so changing it or
 removing it changes no generated output and no behaviour. The `XCreate` / `XUpdate` types come from the endpoints:
 a parameter annotated `@Valid @ValidGroup(GroupCreate.class)` (or `GroupUpdate`) asks for the variant of that
@@ -455,7 +456,7 @@ group, with or without this annotation. The fields of a variant are chosen by th
 (`@NotNull(groups = ...)`, `@Null(groups = ...)`).
 
 ```java
-@ApiGenerationMode(create = true, update = true)
+@ApiGenerationMode(create = true, update = true) // deprecated, changes nothing
 public class User { }
 ```
 

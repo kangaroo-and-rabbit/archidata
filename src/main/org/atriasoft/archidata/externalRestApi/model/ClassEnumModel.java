@@ -24,6 +24,7 @@ public class ClassEnumModel extends ClassModel {
 	 * Constructs an enum model for the given enum class.
 	 * @param clazz the Java enum class to model
 	 */
+	@SuppressWarnings("removal")
 	protected ClassEnumModel(final Class<?> clazz) {
 		this.originClasses = clazz;
 		this.apiGenerationMode = AnnotationCreator.createAnnotation(ApiGenerationMode.class, "readable", true,

@@ -384,11 +384,11 @@ public String nickname;        // explicitly optional
 
 ### @ApiGenerationMode
 
-Class-level marker with the flags `read`, `create` and `update`. **No generator reads the flags**: they change
-neither the generated types nor the server. The example below generates the same output without the annotation.
+Class-level marker with the flags `read`, `create` and `update`. **Deprecated for removal** (since 0.55.0, no
+replacement): no generator reads the flags, they change neither the generated types nor the server. The example below
+generates the same output with or without the annotation, so do not write it.
 
 ```java
-@ApiGenerationMode(create = true, update = true)
 public class User extends OIDGenericDataSoftDelete {
 	public String name;
 	public String email;
@@ -641,7 +641,6 @@ Complete Model Example
 
 ```java
 @JsonInclude(JsonInclude.Include.NON_NULL)
-@ApiGenerationMode(create = true, update = true)
 public class User extends OIDGenericDataSoftDelete {
 
 	@Indexed(unique = true)

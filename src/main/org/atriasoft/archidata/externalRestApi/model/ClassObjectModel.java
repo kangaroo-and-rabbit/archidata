@@ -55,6 +55,7 @@ public class ClassObjectModel extends ClassModel {
 	 * Constructs a new object model for the given class.
 	 * @param clazz the Java class to model
 	 */
+	@SuppressWarnings("removal")
 	public ClassObjectModel(final Class<?> clazz) {
 		this.originClasses = clazz;
 		final ApiGenerationMode tmp = AnnotationTools.get(clazz, ApiGenerationMode.class);

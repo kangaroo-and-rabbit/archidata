@@ -19,7 +19,7 @@ All packages live under `org.atriasoft.archidata` in `src/main/`.
 | Package | Content |
 | --- | --- |
 | `annotation` | Model annotations: `@Collection`, `@Field`, `@Id`, `@InitValue`, `@DataNotRead`, `@DataDeleted`, `@CreationTimestamp`, `@UpdateTimestamp`, `@Index`/`@Indexed`, `@ManyToOneDoc`/`@OneToManyDoc`/`@ManyToManyDoc`, `@DataEncrypt`; `AnnotationTools` (reflection helpers) |
-| `annotation.apiGenerator` | `@ApiDoc`, `@ApiReadOnly`, `@ApiGenerationMode`, `@ApiOptionalIsNullable`… (client generation) |
+| `annotation.apiGenerator` | `@ApiDoc`, `@ApiReadOnly`, `@ApiGenerationMode` (deprecated), `@ApiOptionalIsNullable`… (client generation) |
 | `annotation.checker` | Validation groups (`GroupCreate`, `GroupUpdate`, `GroupRead`, `GroupPersistant`), `@CheckForeignKey`, collection validators |
 | `annotation.method` / `annotation.security` / `annotation.filter` | `@PaginationContext`, custom HTTP verbs (`@ARCHIVE`, `@RESTORE`, `@CALL`), `@RightAllowed`, `@PermitTokenInURI`, `@DataAccessSingleConnection` |
 | `api` | Ready-made JAX-RS resources: `DataResource` (media upload/streaming), `BackupResource` (list and start backups, ADMIN), `openApiResource`, `FrontGeneric`, `ProxyResource`, `MediaStreamer` |
@@ -194,7 +194,8 @@ Each point was checked against the code; the doc page gives the details.
   filtered). Server code can still write it with `insert`; `update` needs `ForceReadOnlyField`. In the generated
   clients it is only a flag (TypeScript `.readonly()`, Python `frozen=True`, OpenAPI `readOnly: true`): the property
   stays in the create and update types, which `@Null(groups = { GroupCreate.class, GroupUpdate.class })` removes.
-- **`@ApiGenerationMode`** (class): no generator and no server code reads its flags. The `XCreate` / `XUpdate`
+- **`@ApiGenerationMode`** (class, `@Deprecated(since = "0.55.0", forRemoval = true)`): no generator and no server code
+  reads its flags: remove it. The `XCreate` / `XUpdate`
   types come from `@Valid @ValidGroup(GroupCreate/GroupUpdate.class)` on the endpoints.
 - **`MigrationEngine`**: the history is the `KAR_migration` collection. On an empty database
   only the initialization (`setInit`) runs, and the last migration is recorded as done (the

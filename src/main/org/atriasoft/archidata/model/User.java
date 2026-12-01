@@ -5,7 +5,6 @@ import java.util.List;
 
 import org.atriasoft.archidata.annotation.Collection;
 import org.atriasoft.archidata.annotation.InitValue;
-import org.atriasoft.archidata.annotation.apiGenerator.ApiGenerationMode;
 import org.atriasoft.archidata.annotation.apiGenerator.ApiReadOnly;
 import org.atriasoft.archidata.annotation.checker.GroupCreate;
 import org.atriasoft.archidata.annotation.checker.GroupPersistant;
@@ -29,7 +28,6 @@ import jakarta.validation.constraints.Size;
  */
 @Collection("user")
 @JsonInclude(JsonInclude.Include.NON_NULL)
-@ApiGenerationMode(create = true, update = true)
 public class User extends OIDGenericDataSoftDelete {
 	/** Creates an empty {@link User} instance. */
 	public User() {}

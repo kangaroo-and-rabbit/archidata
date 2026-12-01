@@ -3,7 +3,6 @@ package org.atriasoft.archidata.catcher;
 import java.time.Instant;
 import java.util.List;
 
-import org.atriasoft.archidata.annotation.apiGenerator.ApiGenerationMode;
 import org.bson.types.ObjectId;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -16,7 +15,6 @@ import jakarta.ws.rs.core.Response;
  * Represents a standardized REST error response returned to clients when an error occurs.
  * Contains error details such as status code, error name, message, timestamp, and optional input validation errors.
  */
-@ApiGenerationMode
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class RestErrorResponse {
 	/** Unique identifier for this error occurrence, used for log correlation. */

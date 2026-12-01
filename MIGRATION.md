@@ -495,6 +495,10 @@ rappelle `asDeleteAction` par défaut : un add-on d'application qui redéfinit `
   `getDeletedFieldName(Class)` (`DbClassModel.getDeletedFieldName()`), `getUpdatedFieldName`, `hasFieldsName`, `getFieldNamed`,
   `getEditableFieldsNames` et `getAllFieldsNames` (`getFieldsNamesFilter(Class, boolean)`).
 - `Token` : sans remplaçant, à définir dans l'application.
+- `@ApiGenerationMode` (annotation de classe), `ClassModel.getApiGenerationMode()` et le champ protégé
+  `ClassModel.apiGenerationMode` : sans remplaçant. Aucun générateur ni code serveur ne lit ses drapeaux `read`, `create`,
+  `update` : la retirer des classes ne change aucune sortie. Les types `XCreate` / `XUpdate` viennent de
+  `@Valid @ValidGroup(GroupCreate.class)` (ou `GroupUpdate`) sur les endpoints.
 - `bean` : `ClassModel.isInnerClass()`, `getConstructors()`, `getDefaultConstructor()`, `hasClassAnnotation(Class)`,
   `getClassAnnotation(Class)`, `findPropertyWithAnnotation(Class)`, `findPropertiesWithAnnotation(Class)`,
   `PropertyDescriptor.isConstructorSettable()`, `getAllAnnotations()`, `ConstructorDescriptor.indexOfParameter(String)`,

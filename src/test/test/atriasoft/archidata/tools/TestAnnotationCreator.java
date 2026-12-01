@@ -5,6 +5,7 @@ import org.atriasoft.archidata.tools.AnnotationCreator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+@SuppressWarnings("removal")
 class TestAnnotationCreator {
 
 	@Test

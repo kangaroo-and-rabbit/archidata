@@ -26,7 +26,11 @@ import java.lang.annotation.Target;
  *     public String username;
  * }
  * }</pre>
+ *
+ * @deprecated read by no generator and no server code: remove it from the classes. The
+ *             {@code XCreate} / {@code XUpdate} types come from {@code @ValidGroup} on the endpoints.
  */
+@Deprecated(since = "0.55.0", forRemoval = true)
 @Target({ ElementType.TYPE })
 @Retention(RetentionPolicy.RUNTIME)
 public @interface ApiGenerationMode {

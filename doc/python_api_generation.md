@@ -173,5 +173,5 @@ Annotations
 -----------
 
 See [Data Model - @ApiDoc](data_model.md#apidoc) and
-[Data Model - @ApiGenerationMode](data_model.md#apigenerationmode) for the
-shared annotations.
+[Data Model - @ApiGenerationMode](data_model.md#apigenerationmode) (deprecated, read
+by no generator) for the shared annotations.

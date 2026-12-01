@@ -22,10 +22,10 @@ Annotations
 -----------
 
 - Use `@ApiDoc(description=..., example=...)` on models and fields to provide descriptions and examples in the generated TypeScript code.
-- The `*Create` and `*Update` TypeScript types are generated for the endpoints that take `@Valid @ValidGroup(GroupCreate.class)` (or `GroupUpdate`) on the model. `@ApiGenerationMode` is not needed for that: no generator reads its flags.
+- The `*Create` and `*Update` TypeScript types are generated for the endpoints that take `@Valid @ValidGroup(GroupCreate.class)` (or `GroupUpdate`) on the model. `@ApiGenerationMode` (deprecated for removal) is not needed for that: no generator reads its flags.
 - `@ApiReadOnly` becomes `.readonly()` on the Zod field and the field stays in the `*Create` and `*Update` types; use `@Null(groups = { GroupCreate.class, GroupUpdate.class })` to leave it out of them.
 
-See [Data Model - @ApiDoc](data_model.md#apidoc) and [Data Model - @ApiGenerationMode](data_model.md#apigenerationmode) for details, and the [annotations reference](annotations.md) for every API annotation.
+See [Data Model - @ApiDoc](data_model.md#apidoc) and [Data Model - @ApiGenerationMode](data_model.md#apigenerationmode) (deprecated) for details, and the [annotations reference](annotations.md) for every API annotation.
 
 Path parameters
 ---------------
@@ -98,12 +98,11 @@ generated type: `@Valid @ValidGroup(GroupCreate.class) User` is `UserCreate`
 `NV`). Pick the annotations from what the class is:
 
 **A data model read, created and edited** (one class, `X` / `XCreate` /
-`XUpdate`): the groups of the endpoints select the write variants (the `@ApiGenerationMode` below is not
-read by the generator).
+`XUpdate`): the groups of the endpoints select the write variants (no class annotation is needed:
+`@ApiGenerationMode` is deprecated and read by no generator).
 
 ```java
 @JsonInclude(JsonInclude.Include.NON_NULL)
-@ApiGenerationMode(create = true, update = true)
 @ApiOptionalIsNullable(groups = { GroupCreate.class, GroupUpdate.class })
 public class Article extends OIDGenericDataSoftDelete {
 	@NotNull

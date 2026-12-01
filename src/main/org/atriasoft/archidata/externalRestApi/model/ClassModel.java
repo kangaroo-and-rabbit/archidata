@@ -33,7 +33,13 @@ public abstract class ClassModel {
 	protected boolean analyzeDone = false;
 	/** The original Java class this model was created from. */
 	protected Class<?> originClasses = null;
-	/** The API generation mode controlling read/create/update visibility. */
+	/**
+	 * The API generation mode, read by no generator.
+	 *
+	 * @deprecated read by no generator: no replacement.
+	 */
+	@Deprecated(since = "0.55.0", forRemoval = true)
+	@SuppressWarnings("removal")
 	protected ApiGenerationMode apiGenerationMode = AnnotationCreator.createAnnotation(ApiGenerationMode.class);
 	/** The set of models this model depends on. */
 	protected Set<ClassModel> dependencyModels = new HashSet<>();
@@ -52,7 +58,10 @@ public abstract class ClassModel {
 	/**
 	 * Returns the API generation mode for this model.
 	 * @return the API generation mode annotation
+	 * @deprecated read by no generator: no replacement.
 	 */
+	@Deprecated(since = "0.55.0", forRemoval = true)
+	@SuppressWarnings("removal")
 	public ApiGenerationMode getApiGenerationMode() {
 		return this.apiGenerationMode;
 	}
