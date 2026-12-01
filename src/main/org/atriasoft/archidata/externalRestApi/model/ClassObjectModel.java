@@ -15,7 +15,6 @@ import org.atriasoft.archidata.annotation.AnnotationTools;
 import org.atriasoft.archidata.annotation.ManyToManyDoc;
 import org.atriasoft.archidata.annotation.ManyToOneDoc;
 import org.atriasoft.archidata.annotation.OneToManyDoc;
-import org.atriasoft.archidata.annotation.apiGenerator.ApiAccessLimitation;
 import org.atriasoft.archidata.annotation.apiGenerator.ApiDoc;
 import org.atriasoft.archidata.annotation.checker.CheckForeignKey;
 import org.atriasoft.archidata.annotation.apiGenerator.ApiGenerationMode;
@@ -25,7 +24,6 @@ import org.atriasoft.archidata.annotation.apiGenerator.ApiReadOnly;
 import org.atriasoft.archidata.bean.PropertyDescriptor;
 import org.atriasoft.archidata.bean.exception.IntrospectionException;
 import org.atriasoft.archidata.exception.DataAccessException;
-import org.atriasoft.archidata.tools.AnnotationCreator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -111,7 +109,6 @@ public class ClassObjectModel extends ClassModel {
 	 * @param decimalMax the {@code @DecimalMax} constraint
 	 * @param pattern the {@code @Pattern} constraint
 	 * @param email the {@code @Email} constraint
-	 * @param accessLimitation the API access limitation annotation
 	 * @param apiReadOnly the API read-only annotation
 	 * @param apiNotNull the API not-null annotation
 	 * @param annotationNotNull the Jakarta {@code @NotNull} annotation
@@ -132,7 +129,6 @@ public class ClassObjectModel extends ClassModel {
 			DecimalMax decimalMax,
 			Pattern pattern,
 			Email email,
-			ApiAccessLimitation accessLimitation,
 			ApiReadOnly apiReadOnly,
 			ApiNotNull apiNotNull,
 			NotNull annotationNotNull,
@@ -154,7 +150,6 @@ public class ClassObjectModel extends ClassModel {
 		 * @param decimalMax the decimal maximum constraint
 		 * @param pattern the pattern constraint
 		 * @param email the email constraint
-		 * @param accessLimitation the access limitation (defaults to all-access if {@code null})
 		 * @param apiReadOnly the read-only annotation
 		 * @param apiNotNull the API not-null annotation
 		 * @param annotationNotNull the Jakarta not-null annotation
@@ -175,7 +170,6 @@ public class ClassObjectModel extends ClassModel {
 				final DecimalMax decimalMax, //
 				final Pattern pattern, //
 				final Email email, //
-				final ApiAccessLimitation accessLimitation, //
 				final ApiReadOnly apiReadOnly, //
 				final ApiNotNull apiNotNull, //
 				final NotNull annotationNotNull, //
@@ -199,11 +193,6 @@ public class ClassObjectModel extends ClassModel {
 			this.email = email;
 			this.min = min;
 			this.max = max;
-			if (accessLimitation == null) {
-				this.accessLimitation = AnnotationCreator.createAnnotation(ApiAccessLimitation.class);
-			} else {
-				this.accessLimitation = accessLimitation;
-			}
 			this.apiReadOnly = apiReadOnly;
 			this.annotationNotNull = annotationNotNull;
 			this.apiNotNull = apiNotNull;
@@ -334,7 +323,6 @@ public class ClassObjectModel extends ClassModel {
 					property.getAnnotation(DecimalMax.class), //
 					property.getAnnotation(Pattern.class), //
 					property.getAnnotation(Email.class), //
-					property.getAnnotation(ApiAccessLimitation.class), //
 					property.getAnnotation(ApiReadOnly.class), //
 					property.getAnnotation(ApiNotNull.class), //
 					property.getAnnotation(NotNull.class), //
@@ -369,7 +357,6 @@ public class ClassObjectModel extends ClassModel {
 					AnnotationTools.getConstraintsDecimalMax(field), //
 					AnnotationTools.getConstraintsPattern(field), //
 					AnnotationTools.getConstraintsEmail(field), //
-					AnnotationTools.get(field, ApiAccessLimitation.class), //
 					AnnotationTools.get(field, ApiReadOnly.class), //
 					AnnotationTools.get(field, ApiNotNull.class), //
 					AnnotationTools.get(field, NotNull.class), //
@@ -547,48 +534,6 @@ public class ClassObjectModel extends ClassModel {
 	@Override
 	public Set<ClassModel> getAlls() {
 		return Set.of(this);
-	}
-
-	@Override
-	public List<String> getReadOnlyFields() {
-		final List<String> out = new ArrayList<>();
-		for (final FieldProperty field : this.fields) {
-			if (!field.accessLimitation().creatable() && !field.accessLimitation().updatable()) {
-				out.add(field.name);
-			}
-		}
-		if (this.extendsClass != null) {
-			out.addAll(this.extendsClass.getReadOnlyFields());
-		}
-		return out;
-	}
-
-	@Override
-	public List<String> getCreateFields() {
-		final List<String> out = new ArrayList<>();
-		for (final FieldProperty field : this.fields) {
-			if (field.accessLimitation().creatable()) {
-				out.add(field.name);
-			}
-		}
-		if (this.extendsClass != null) {
-			out.addAll(this.extendsClass.getCreateFields());
-		}
-		return out;
-	}
-
-	@Override
-	public List<String> getUpdateFields() {
-		final List<String> out = new ArrayList<>();
-		for (final FieldProperty field : this.fields) {
-			if (field.accessLimitation().updatable()) {
-				out.add(field.name);
-			}
-		}
-		if (this.extendsClass != null) {
-			out.addAll(this.extendsClass.getUpdateFields());
-		}
-		return out;
 	}
 
 }

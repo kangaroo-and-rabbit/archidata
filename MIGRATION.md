@@ -2,6 +2,10 @@
 
 ## Prochaine version (après v0.54.4) - Corrections de la couche données
 
+- L'annotation `@ApiAccessLimitation` (dépréciée depuis v0.30.0, aucun générateur ne la lisait) est supprimée, avec
+  `ClassModel.getReadOnlyFields()`, `getCreateFields()`, `getUpdateFields()` (qu'elle seule alimentait, sans appelant) et
+  le paramètre `accessLimitation` du record `ClassObjectModel.FieldProperty`. Elle n'avait aucun effet : retirer
+  l'annotation des champs. Pour un champ que le client ne doit pas écrire, utiliser `@ApiReadOnly`.
 - `restoreById(clazz, id)`, `restoreById(clazz, id, options)` et `restore(clazz, options)` retrouvent maintenant les
   documents supprimés (`@DataDeleted`) sans que l'appelant ajoute `AccessDeletedItems`. Avant, le filtre gardait
   `deleted == false` : une suppression douce n'était jamais annulée (retour 0), alors qu'un document vivant était

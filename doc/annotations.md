@@ -47,7 +47,6 @@ Summary
 | [`@ApiInputOptional`](#apiinputoptional) | API generation | Optional form/body parameter in generated clients. |
 | [`@ApiAsyncType`](#apiasynctype) | API generation | Extra types accepted by an update/async parameter or method. |
 | [`@ApiTypeScriptProgress`](#apitypescriptprogress) | API generation | Progress callback in the generated TypeScript client. |
-| [`@ApiAccessLimitation`](#apiaccesslimitation) | API generation | Deprecated, replaced by `@ApiReadOnly`. |
 | [`@PaginationContext`](#paginationcontext) | HTTP | Injects offset/limit read from the pagination headers. |
 | [`@ARCHIVE` / `@RESTORE` / `@CALL`](#custom-http-methods) | HTTP | Custom HTTP verbs for resource methods. |
 | [`@DataAccessSingleConnection`](#dataaccesssingleconnection) | HTTP | One DB connection (optionally one transaction) per request. |
@@ -505,11 +504,6 @@ a `zod.union` of the classes, so an answer of any of them is accepted.
 ### @ApiTypeScriptProgress
 
 Targets: parameter, method. The TypeScript client gets a progress callback (uploads).
-
-### @ApiAccessLimitation
-
-Deprecated since v0.30.0, for removal; use `@ApiReadOnly`. `readable`, `creatable`, `updatable`
-(all `true`).
 
 
 HTTP resources

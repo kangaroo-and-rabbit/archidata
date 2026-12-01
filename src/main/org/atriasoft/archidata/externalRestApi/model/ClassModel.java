@@ -219,28 +219,4 @@ public abstract class ClassModel {
 	 */
 	public abstract Set<ClassModel> getAlls();
 
-	/**
-	 * Returns the list of field names that are read-only (not creatable and not updatable).
-	 * @return the read-only field names
-	 */
-	public List<String> getReadOnlyFields() {
-		return List.of();
-	}
-
-	/**
-	 * Returns the list of field names that are allowed during creation.
-	 * @return the creatable field names
-	 */
-	public List<String> getCreateFields() {
-		return List.of();
-	}
-
-	/**
-	 * Returns the list of field names that are allowed during updates.
-	 * @return the updatable field names
-	 */
-	public List<String> getUpdateFields() {
-		return List.of();
-	}
-
 }
