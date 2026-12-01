@@ -41,7 +41,7 @@ Summary
 | [Bean Validation (`@NotNull`, `@Null`, `@Size`, ...)](#standard-bean-validation) | Validation | Standard constraints, also read by the generators. |
 | [`@ApiDoc`](#apidoc) | API generation | Description, example, group of a class, field or method. |
 | [`@ApiGenerationMode`](#apigenerationmode) | API generation | Deprecated for removal (since 0.55.0): class marker with `read`/`create`/`update` flags that no generator reads. |
-| [`@ApiReadOnly`](#apireadonly) | API generation | Read-only flag in generated clients; dropped from request bodies and skipped by `update`. |
+| [`@ApiReadOnly`](#apireadonly) | API generation | Left out of the create and update types of generated clients (kept, flagged, in the read type); dropped from request bodies and skipped by `update`. |
 | [`@ApiNotNull`](#apinotnull) | API generation | Forces the nullability of a field in generated clients. |
 | [`@ApiOptionalIsNullable`](#apioptionalisnullable) | API generation | Zod `.nullable().optional()` for the given groups. |
 | [`@ApiInputOptional`](#apiinputoptional) | API generation | Optional form/body parameter in generated clients. |
@@ -453,7 +453,7 @@ code reads these flags**: the annotation is copied into the generator model and 
 removing it changes no generated output and no behaviour. The `XCreate` / `XUpdate` types come from the endpoints:
 a parameter annotated `@Valid @ValidGroup(GroupCreate.class)` (or `GroupUpdate`) asks for the variant of that
 group, with or without this annotation. The fields of a variant are chosen by the constraints limited to groups
-(`@NotNull(groups = ...)`, `@Null(groups = ...)`).
+(`@NotNull(groups = ...)`, `@Null(groups = ...)`, and `@ApiReadOnly` for `GroupCreate` / `GroupUpdate`).
 
 ```java
 @ApiGenerationMode(create = true, update = true) // deprecated, changes nothing
@@ -462,12 +462,22 @@ public class User { }
 
 ### @ApiReadOnly
 
-Targets: field, method (a getter or a setter counts like the field). In the generated clients the property
-**stays in every type, the create and update variants included**, flagged read-only: TypeScript Zod
-`.readonly()`, Python `Field(frozen=True)`, OpenAPI `readOnly: true`. To keep it out of the create and update
-variants, add `@Null(groups = { GroupCreate.class, GroupUpdate.class })` (the base models do). On the server,
-`update` / `updateById` skip it unless `ForceReadOnlyField` is used, and `insert` writes it. Applied to ids and
-timestamps.
+Targets: field, method (a getter or a setter counts like the field). In the generated clients (TypeScript,
+Python, OpenAPI) the property is **left out of every variant a client sends**, exactly as if it carried
+`@Null(groups = { GroupCreate.class, GroupUpdate.class })`: the types generated for an endpoint parameter
+`@Valid @ValidGroup(GroupCreate.class)` or `@Valid @ValidGroup(GroupUpdate.class)` (alone or with other groups; the
+inherited properties of base classes included; it wins over a contradictory `@NotNull(groups = GroupCreate.class)`).
+A front that sets it in a create or update payload no longer compiles, and the server ignored the value anyway. It
+stays in the read type, flagged read-only: TypeScript Zod `.readonly()`, Python `Field(frozen=True)`, OpenAPI
+`readOnly: true`. Kept as they were: a class taken as a body without `@ValidGroup` (a request DTO, an entity with a
+plain `@Valid`) is generated as its read type, so the property stays in it; a variant of another group
+(`GroupPersistant`, a custom group) keeps it; a field whose type is an embedded class refers to the read type of that
+class. The variant without validation (`@ValidGroup(GroupCreate.class)` with no `@Valid`, `XNVCreate`) is left
+out of too in TypeScript and Python (the server drops the value whatever the validation), whereas OpenAPI describes such
+a body with a reference to the read schema, which keeps it. A property that a record component or a `@JsonCreator`
+parameter takes is not dropped by the server, so the generators keep it in the create and update variants too (flagged
+read-only); they see the creators of the class that declares the property only. On the server, `update` / `updateById` skip it
+unless `ForceReadOnlyField` is used, and `insert` writes it. Applied to ids and timestamps.
 
 **Request bodies**: the JSON provider registered by `ContextGenericTools.registerArchidataJson(rc)` drops every
 `@ApiReadOnly` property (field, getter or setter) of a request body, as

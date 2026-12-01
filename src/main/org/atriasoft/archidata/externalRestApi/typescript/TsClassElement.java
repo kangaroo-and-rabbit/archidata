@@ -480,6 +480,30 @@ public class TsClassElement {
 	 * @return true if the field should be included in the generated output
 	 */
 	public boolean isCompatibleField(final FieldProperty field, final boolean isValid, final Class<?>[] groups) {
+		return isCompatibleField(null, field, isValid, groups);
+	}
+
+	/**
+	 * Checks if a field of a model is compatible (should be included) for a given validation context. Unlike
+	 * {@link #isCompatibleField(FieldProperty, boolean, Class[])}, it knows the creators of the model: an
+	 * {@code @ApiReadOnly} property taken from a creator (record component, {@code @JsonCreator} parameter) is
+	 * not dropped by the server, so it is kept.
+	 * @param model the model that declares the field ({@code null}: no creator is known)
+	 * @param field the field property to check
+	 * @param isValid whether validation is active
+	 * @param groups the validation groups to consider
+	 * @return true if the field should be included in the generated output
+	 */
+	public boolean isCompatibleField(
+			final ClassObjectModel model,
+			final FieldProperty field,
+			final boolean isValid,
+			final Class<?>[] groups) {
+		if (model != null ? model.isLeftOutByReadOnly(field, groups) : field.isLeftOutByReadOnly(groups)) {
+			// @ApiReadOnly: the server drops it from a request body, so a variant a client sends does not hold it
+			// (checked first: it wins over a @NotNull limited to the same group)
+			return false;
+		}
 		if (field.annotationNotNull() != null) {
 			// if it is not null in the specific group, this mean the element MUST be
 			// transcript
@@ -760,7 +784,7 @@ public class TsClassElement {
 		}
 		boolean hasField = false;
 		for (final FieldProperty field : model.getFields()) {
-			if (!isCompatibleField(field, parameterClassModel.valid(), parameterClassModel.groups())) {
+			if (!isCompatibleField(model, field, parameterClassModel.valid(), parameterClassModel.groups())) {
 				continue;
 			}
 			hasField = true;

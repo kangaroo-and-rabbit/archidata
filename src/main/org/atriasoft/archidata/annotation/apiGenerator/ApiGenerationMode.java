@@ -17,7 +17,8 @@ import java.lang.annotation.Target;
  * dedicated to one endpoint needs neither this annotation nor {@code @ValidGroup}.
  *
  * <p>Which properties a variant holds is decided by the validation constraints limited to groups
- * ({@code @NotNull(groups = ...)}, {@code @Null(groups = ...)}), not by this annotation.
+ * ({@code @NotNull(groups = ...)}, {@code @Null(groups = ...)}) and by {@code @ApiReadOnly} (left out of the
+ * {@code GroupCreate} and {@code GroupUpdate} variants), not by this annotation.
  *
  * <p>Example (the annotation is accepted and kept, with no generation effect):
  * <pre>{@code

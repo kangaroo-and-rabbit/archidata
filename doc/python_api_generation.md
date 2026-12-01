@@ -87,7 +87,12 @@ Models:
   TypeScript one is an empty object;
 - `@Size`, `@Min`, `@Max`, `@DecimalMin`, `@DecimalMax`, `@Pattern` become
   `Field(min_length=, ge=, pattern=, ...)`, `@ApiReadOnly` becomes
-  `Field(frozen=True)`, `@ApiDoc(description)` becomes `Field(description=)`;
+  `Field(frozen=True)` in the read variant and is left out of the `Create` and
+  `Update` variants (the groups hold `GroupCreate` or `GroupUpdate`, inherited
+  properties included; a class taken as a body without `@ValidGroup` is the read
+  variant, which keeps it; the `NV` variant of a `@ValidGroup` without `@Valid` leaves it out too, and keeps
+  every other field; a record component or a `@JsonCreator` parameter stays, the server not dropping it),
+  `@ApiDoc(description)` becomes `Field(description=)`;
 - model modules import each other eagerly; when two models reference each
   other, one side of the cycle is imported under `if TYPE_CHECKING:` and
   resolved by `model_rebuild()` in `model/__init__.py`.

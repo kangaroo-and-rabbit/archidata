@@ -793,7 +793,7 @@ public class OpenApiGenerateApi {
 		}
 
 		for (final FieldProperty field : model.getFields()) {
-			if (!isFieldCompatibleWithGroup(field, groups)) {
+			if (!isFieldCompatibleWithGroup(model, field, groups)) {
 				continue;
 			}
 			final Map<String, Object> prop = buildFieldSchema(field);
@@ -807,9 +807,17 @@ public class OpenApiGenerateApi {
 
 	/**
 	 * Check if a field should be included for a specific validation group.
-	 * A field with @Null(groups={targetGroup}) is excluded.
+	 * A field with @Null(groups={targetGroup}) is excluded, and so is a @ApiReadOnly field when the groups hold
+	 * GroupCreate or GroupUpdate.
 	 */
-	private static boolean isFieldCompatibleWithGroup(final FieldProperty field, final Class<?>[] groups) {
+	private static boolean isFieldCompatibleWithGroup(
+			final ClassObjectModel model,
+			final FieldProperty field,
+			final Class<?>[] groups) {
+		if (model.isLeftOutByReadOnly(field, groups)) {
+			// @ApiReadOnly: the server drops it from a request body, so a variant a client sends does not hold it
+			return false;
+		}
 		if (field.annotationNotNull() != null) {
 			if (hasMatchingGroup(field.annotationNotNull().groups(), groups)) {
 				return true;

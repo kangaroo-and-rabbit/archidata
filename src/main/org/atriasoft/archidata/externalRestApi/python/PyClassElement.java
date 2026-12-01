@@ -442,6 +442,31 @@ public class PyClassElement {
 	 * @return true if the field must be generated in the variant
 	 */
 	public static boolean isCompatibleField(final FieldProperty field, final boolean isValid, final Class<?>[] groups) {
+		return isCompatibleField(null, field, isValid, groups);
+	}
+
+	/**
+	 * Checks if a field of a model belongs to a variant, knowing the creators of the model: an
+	 * {@code @ApiReadOnly} property taken from a creator (record component, {@code @JsonCreator} parameter) is
+	 * not dropped by the server, so it is kept. An {@code @ApiReadOnly} property is left out of a variant of
+	 * {@code GroupCreate} or {@code GroupUpdate} even when the variant is not validated: the server drops it
+	 * whatever the validation, and the other fields of the variant stay, so the model is not empty.
+	 * @param model the model that declares the field ({@code null}: no creator is known)
+	 * @param field the field property to check
+	 * @param isValid whether validation is active
+	 * @param groups the validation groups to consider
+	 * @return true if the field must be generated in the variant
+	 */
+	public static boolean isCompatibleField(
+			final ClassObjectModel model,
+			final FieldProperty field,
+			final boolean isValid,
+			final Class<?>[] groups) {
+		if (model != null ? model.isLeftOutByReadOnly(field, groups) : field.isLeftOutByReadOnly(groups)) {
+			// @ApiReadOnly: the server drops it from a request body, so a variant a client sends does not hold it
+			// (checked first: it wins over a @NotNull limited to the same group)
+			return false;
+		}
 		if (!isValid) {
 			return true;
 		}
@@ -731,7 +756,7 @@ public class PyClassElement {
 		}
 		final StringBuilder fields = new StringBuilder();
 		for (final FieldProperty field : model.getFields()) {
-			if (!isCompatibleField(field, variant.valid(), variant.groups())) {
+			if (!isCompatibleField(model, field, variant.valid(), variant.groups())) {
 				continue;
 			}
 			final String pyName = toPythonIdentifier(field.name());

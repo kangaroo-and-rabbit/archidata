@@ -409,6 +409,35 @@ classe, teste `@DenyAll` avant `@PermitAll`, et refuse en 403 une méthode sans 
   comme `Date`) ; le champ garde son type affiché. Un endpoint qui rend `Pagination<T>` affiche `Pagination<T>` (et non
   `Object`) et son lien part vers la boîte de `T`.
 
+## Prochaine version (après v0.54.4) - Clients générés : `@ApiReadOnly` absent des types create et update (CHANGEMENT DE COMPORTEMENT)
+
+- Les générateurs TypeScript, Python et OpenAPI laissent maintenant de côté une propriété marquée `@ApiReadOnly` (champ,
+  accesseur ou mutateur) dans les variantes qu'un client envoie : celles dont les groupes contiennent `GroupCreate` ou
+  `GroupUpdate` (`@Valid @ValidGroup(GroupCreate.class)` sur un endpoint), exactement comme si elle portait
+  `@Null(groups = { GroupCreate.class, GroupUpdate.class })`. Les propriétés héritées d'une classe de base sont traitées
+  de même, et `@ApiReadOnly` l'emporte sur un `@NotNull(groups = GroupCreate.class)` contradictoire (le serveur
+  ignore la valeur). Avant, la propriété restait dans ces types, seulement marquée (`.readonly()`, `frozen=True`,
+  `readOnly: true`).
+- Elle reste, marquée en lecture seule comme avant, dans le type de lecture. Ne changent pas : une classe prise en
+  corps de requête sans `@ValidGroup` (un DTO d'entrée, une entité avec un `@Valid` seul) est générée comme son type de
+  lecture et garde la propriété ; une variante d'un autre groupe (`GroupPersistant`, un groupe à soi) la garde ; un
+  champ dont le type est une classe imbriquée désigne le type de lecture de cette classe ; en OpenAPI, un corps écrit
+  `@ValidGroup(GroupCreate.class)` sans `@Valid` est une référence au schéma de lecture et garde la propriété.
+- La variante sans validation (`@ValidGroup(GroupCreate.class)` sans `@Valid`, `XNVCreate`) perd aussi la propriété en
+  TypeScript et en Python (le serveur l'ignore quelle que soit la validation). Avant, la variante Python gardait tous les
+  champs.
+- Le serveur ne retire pas une propriété que prend un créateur de la classe : composant de record, ou paramètre d'un
+  constructeur ou d'une fabrique statique `@JsonCreator` en mode propriétés. Les générateurs s'accordent : elle reste dans
+  les variantes create et update (marquée en lecture seule). Seuls les créateurs de la classe qui déclare la propriété sont
+  vus.
+- Qui est impacté : les clients régénérés perdent ces propriétés dans leurs types create et update. TypeScript : un
+  littéral d'objet qui renseigne la propriété ne passe plus le contrôle de types (propriété en trop) ; un objet passé par
+  décomposition (`{ ...autre }`) ou une variable intermédiaire passe encore, et Zod retire la propriété à l'analyse.
+  Python : les modèles pydantic générés ont la configuration par défaut pour les champs inconnus (`extra` n'est pas
+  `forbid`) : `XCreate(propriété=...)` ne lève rien à l'exécution, la valeur est ignorée en silence ; seul un vérificateur
+  de types (mypy) signale l'argument. Le serveur ignorait déjà la valeur : retirer l'affectation, rien ne change à
+  l'exécution. Aucun changement côté serveur.
+
 ## Prochaine version (après v0.54.4) - Membres publics dépréciés (retrait à la version mineure suivante)
 
 Rien n'est supprimé ni renommé sur place : chaque membre ci-dessous reste utilisable et porte

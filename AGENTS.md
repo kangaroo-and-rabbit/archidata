@@ -192,8 +192,12 @@ Each point was checked against the code; the doc page gives the details.
 - **`@ApiReadOnly`**: a property sent by a client in a request body is ignored (dropped by the
   server JSON provider registered by `registerArchidataJson`; records and `@JsonCreator` constructors are not
   filtered). Server code can still write it with `insert`; `update` needs `ForceReadOnlyField`. In the generated
-  clients it is only a flag (TypeScript `.readonly()`, Python `frozen=True`, OpenAPI `readOnly: true`): the property
-  stays in the create and update types, which `@Null(groups = { GroupCreate.class, GroupUpdate.class })` removes.
+  clients (TypeScript, Python, OpenAPI) it is left out of the variants for `GroupCreate` and `GroupUpdate` (as if it
+  carried `@Null(groups = { GroupCreate.class, GroupUpdate.class })`, base classes included) and kept, flagged
+  (`.readonly()`, `frozen=True`, `readOnly: true`), in the read type. A class taken as a body without `@ValidGroup`
+  (a DTO, an entity with a plain `@Valid`) is generated as its read type: the property stays there, as in the OpenAPI
+  body of a `@ValidGroup` without `@Valid`; the TypeScript and Python `NV` variants leave it out. A record component or
+  a `@JsonCreator` parameter is not dropped by the server, so the generators keep it in the variants.
 - **`@ApiGenerationMode`** (class, `@Deprecated(since = "0.55.0", forRemoval = true)`): no generator and no server code
   reads its flags: remove it. The `XCreate` / `XUpdate`
   types come from `@Valid @ValidGroup(GroupCreate/GroupUpdate.class)` on the endpoints.

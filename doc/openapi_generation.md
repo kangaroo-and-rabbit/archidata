@@ -67,6 +67,19 @@ public class ArticleResource {
 ```
 
 
+Request bodies with validation groups
+-------------------------------------
+
+A body parameter written `@Valid @ValidGroup(GroupCreate.class)` (or `GroupUpdate`) is described by an inline schema
+that holds only the properties of that group: a property with `@Null(groups = ...)` for the group is left out, and so
+is a property marked `@ApiReadOnly` (the server drops it from a request body), inherited ones included. The schema of
+the class under `components/schemas`, used for responses and for a body without `@ValidGroup` (a request DTO, a plain
+`@Valid`), keeps it, flagged `readOnly: true`. A body written `@ValidGroup(GroupCreate.class)` with no `@Valid` is a
+reference to that schema too, so it keeps the property (TypeScript and Python leave it out of their `NV` variant).
+A property that a record component or a `@JsonCreator` parameter takes stays in the inline schema: the server does not
+drop it.
+
+
 @ApiDoc Annotation
 ------------------
 

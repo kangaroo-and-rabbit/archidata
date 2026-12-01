@@ -359,9 +359,15 @@ public List<User> getAll() { ... }
 
 ### @ApiReadOnly
 
-Marks a field as read-only for the API clients. Generated clients flag it read-only (TypeScript `.readonly()`,
-Python `frozen=True`, OpenAPI `readOnly: true`) but keep it in the create and update types: leave it out of
-those with `@Null(groups = { GroupCreate.class, GroupUpdate.class })`. On the server a value sent by a client
+Marks a field (or its getter or setter) as read-only for the API clients. The generated clients (TypeScript,
+Python, OpenAPI) leave it out of the create and update types, the variants of `@ValidGroup(GroupCreate.class)` and
+`@ValidGroup(GroupUpdate.class)` (as `@Null(groups = { GroupCreate.class, GroupUpdate.class })` would, base classes
+included), and keep it in the read type, flagged read-only (TypeScript `.readonly()`, Python `frozen=True`, OpenAPI
+`readOnly: true`). A class used as a request body without `@ValidGroup` (a dedicated DTO, or an entity with a plain
+`@Valid`) is generated as its read type: the property stays there. The variant without validation
+(`@ValidGroup(GroupCreate.class)` with no `@Valid`) is left out of too in TypeScript and Python, while OpenAPI
+describes it with the read schema. A record component or a `@JsonCreator` parameter is not dropped by the server, so
+it stays in the create and update types. On the server a value sent by a client
 in a request body is ignored, and `update` skips the field unless `ForceReadOnlyField` is passed
 (`insert` writes it):
 
@@ -386,7 +392,7 @@ public String nickname;        // explicitly optional
 
 Class-level marker with the flags `read`, `create` and `update`. **Deprecated for removal** (since 0.55.0, no
 replacement): no generator reads the flags, they change neither the generated types nor the server. The example below
-generates the same output with or without the annotation, so do not write it.
+generates the same output whether or not the class carries the annotation: write it without.
 
 ```java
 public class User extends OIDGenericDataSoftDelete {
@@ -397,7 +403,7 @@ public class User extends OIDGenericDataSoftDelete {
 
 The types `User` (read), `UserCreate` and `UserUpdate` exist because endpoints take
 `@Valid @ValidGroup(GroupCreate.class) User` and `@Valid @ValidGroup(GroupUpdate.class) User` (the group name is
-appended to the type name); the fields of each come from the constraints limited to groups. For forms that send `null` (react-hook-form), see
+appended to the type name); the fields of each come from the constraints limited to groups and from `@ApiReadOnly`, which leaves a property out of `UserCreate` and `UserUpdate`. For forms that send `null` (react-hook-form), see
 [TypeScript API Generation - Forms](typescript_api_generation.md#forms-react-hook-form-optional-fields-that-accept-null).
 
 

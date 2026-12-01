@@ -61,7 +61,7 @@ simple name, or `@Collection("...")`; `@Field("...")` renames a field in the doc
 annotations and a JAX-RS `@DefaultValue` on a field are rejected with a `DataAccessException`
 when the model is analysed). Add Bean Validation
 constraints, `@Schema`/`@ApiDoc` for the generated clients. Server-managed fields get
-`@ApiReadOnly`; create/update-only rules use the groups `GroupCreate` / `GroupUpdate`
+`@ApiReadOnly` (also left out of the generated create and update types); create/update-only rules use the groups `GroupCreate` / `GroupUpdate`
 (`annotation.checker`). Docs: `doc/data_model.md`, `doc/annotations.md`.
 
 ### CRUD resource

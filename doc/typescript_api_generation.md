@@ -23,7 +23,7 @@ Annotations
 
 - Use `@ApiDoc(description=..., example=...)` on models and fields to provide descriptions and examples in the generated TypeScript code.
 - The `*Create` and `*Update` TypeScript types are generated for the endpoints that take `@Valid @ValidGroup(GroupCreate.class)` (or `GroupUpdate`) on the model. `@ApiGenerationMode` (deprecated for removal) is not needed for that: no generator reads its flags.
-- `@ApiReadOnly` becomes `.readonly()` on the Zod field and the field stays in the `*Create` and `*Update` types; use `@Null(groups = { GroupCreate.class, GroupUpdate.class })` to leave it out of them.
+- `@ApiReadOnly` becomes `.readonly()` on the Zod field of the read type, and the property is left out of the `*Create` and `*Update` types (every variant whose groups hold `GroupCreate` or `GroupUpdate`, the `NV` variants of a `@ValidGroup` without `@Valid` included), inherited properties included, like a `@Null(groups = { GroupCreate.class, GroupUpdate.class })`. A class taken as a body without `@ValidGroup` (a request DTO, a plain `@Valid`) is generated as its read type, so the property stays in it. A field typed with an embedded class refers to that class's read type. A record component or a `@JsonCreator` parameter stays in the variants: the server does not drop it.
 
 See [Data Model - @ApiDoc](data_model.md#apidoc) and [Data Model - @ApiGenerationMode](data_model.md#apigenerationmode) (deprecated) for details, and the [annotations reference](annotations.md) for every API annotation.
 

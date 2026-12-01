@@ -17,6 +17,8 @@ import org.atriasoft.archidata.annotation.ManyToOneDoc;
 import org.atriasoft.archidata.annotation.OneToManyDoc;
 import org.atriasoft.archidata.annotation.apiGenerator.ApiDoc;
 import org.atriasoft.archidata.annotation.checker.CheckForeignKey;
+import org.atriasoft.archidata.annotation.checker.GroupCreate;
+import org.atriasoft.archidata.annotation.checker.GroupUpdate;
 import org.atriasoft.archidata.annotation.apiGenerator.ApiGenerationMode;
 import org.atriasoft.archidata.annotation.apiGenerator.ApiNotNull;
 import org.atriasoft.archidata.annotation.apiGenerator.ApiOptionalIsNullable;
@@ -24,10 +26,13 @@ import org.atriasoft.archidata.annotation.apiGenerator.ApiReadOnly;
 import org.atriasoft.archidata.bean.PropertyDescriptor;
 import org.atriasoft.archidata.bean.exception.IntrospectionException;
 import org.atriasoft.archidata.exception.DataAccessException;
+import org.atriasoft.archidata.tools.TypeUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.annotation.Nullable;
@@ -71,6 +76,73 @@ public class ClassObjectModel extends ClassModel {
 		out.append(this.originClasses.getCanonicalName());
 		out.append("]");
 		return out.toString();
+	}
+
+	/**
+	 * Tells whether the server takes the property from a creator of the class: a record component, or a parameter
+	 * of a constructor or a static factory annotated {@code @JsonCreator} (properties mode). The JSON provider
+	 * of the server does not drop an {@code @ApiReadOnly} property it takes from a creator, so the client
+	 * can still send it.
+	 * @param name the property name
+	 * @return {@code true} if a creator of the class takes the property
+	 */
+	private boolean isCreatorProperty(final String name) {
+		final Class<?> clazz = this.originClasses;
+		if (clazz == null) {
+			return false;
+		}
+		if (clazz.isRecord()) {
+			for (final java.lang.reflect.RecordComponent component : clazz.getRecordComponents()) {
+				if (component.getName().equals(name)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		final List<java.lang.reflect.Executable> creators = new ArrayList<>();
+		for (final java.lang.reflect.Constructor<?> constructor : clazz.getDeclaredConstructors()) {
+			creators.add(constructor);
+		}
+		for (final java.lang.reflect.Method method : clazz.getDeclaredMethods()) {
+			if (java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+				creators.add(method);
+			}
+		}
+		for (final java.lang.reflect.Executable creator : creators) {
+			final JsonCreator annotation = creator.getAnnotation(JsonCreator.class);
+			if (annotation == null || annotation.mode() == JsonCreator.Mode.DISABLED
+					|| annotation.mode() == JsonCreator.Mode.DELEGATING) {
+				continue;
+			}
+			for (final java.lang.reflect.Parameter parameter : creator.getParameters()) {
+				final JsonProperty jsonProperty = parameter.getAnnotation(JsonProperty.class);
+				if (jsonProperty == null && creator.getParameterCount() == 1
+						&& annotation.mode() == JsonCreator.Mode.DEFAULT) {
+					// a single parameter without a name is a delegating creator
+					continue;
+				}
+				final String parameterName = jsonProperty != null && !jsonProperty.value().isEmpty()
+						? jsonProperty.value()
+						: parameter.getName();
+				if (parameterName.equals(name)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Tells whether the property is left out of the variant generated for the given validation groups because of
+	 * {@code @ApiReadOnly}: the property is read-only, the groups name {@code GroupCreate} or {@code GroupUpdate},
+	 * and the server really drops it from a request body. It does not when the class takes the property from a
+	 * creator (a record component, a {@code @JsonCreator} parameter): the property then stays in the variant.
+	 * @param field a property of this model
+	 * @param groups the validation groups of the variant ({@code null} for none)
+	 * @return {@code true} if the generators leave the property out of the variant
+	 */
+	public boolean isLeftOutByReadOnly(final FieldProperty field, final Class<?>[] groups) {
+		return field.isLeftOutByReadOnly(groups) && !isCreatorProperty(field.name());
 	}
 
 	private static boolean hasJsonIncludeNonNull(final Class<?> clazz) {
@@ -200,6 +272,28 @@ public class ClassObjectModel extends ClassModel {
 			this.annotationNull = annotationNull;
 			this.nullable = nullable;
 
+		}
+
+		/**
+		 * Tells whether the property is left out of the variant generated for the given validation groups
+		 * because of {@code @ApiReadOnly}: a read-only property is dropped by the server from a request body, so
+		 * a variant a client sends ({@code GroupCreate} or {@code GroupUpdate} among its groups) does not hold it.
+		 * The read variant keeps it. The match is the one of {@code @Null(groups = ...)}: the exact group class.
+		 * @param groups the validation groups of the variant ({@code null} for none)
+		 * @return {@code true} if the property carries {@code @ApiReadOnly} and the groups name
+		 *         {@code GroupCreate} or {@code GroupUpdate}
+		 */
+		public boolean isLeftOutByReadOnly(final Class<?>[] groups) {
+			if (this.apiReadOnly == null || groups == null) {
+				return false;
+			}
+			for (final Class<?> group : groups) {
+				if (TypeUtils.isSameClass(group, GroupCreate.class)
+						|| TypeUtils.isSameClass(group, GroupUpdate.class)) {
+					return true;
+				}
+			}
+			return false;
 		}
 
 		// -- PropertyDescriptor-based helpers (bean introspection) --
