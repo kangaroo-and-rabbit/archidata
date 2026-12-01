@@ -6,57 +6,45 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * The ApiGenerationMode annotation is used to indicate the generation mode for
- * API operations when producing code for other languages. This annotation is
- * particularly useful in code generators for client libraries where specific
- * data structures for read, create, and update operations may or may not be needed.
+ * Class-level marker holding the three flags {@code read}, {@code create} and {@code update}.
  *
- * <p>Usage:
- * - Target: This annotation can be applied to class types.
- * - Retention: The annotation is retained at runtime, allowing it to be
- *   processed by frameworks or libraries that handle code generation logic.
+ * <p><b>No generator or server code reads the flags.</b> The annotation is copied into the
+ * generator model ({@code ClassModel.getApiGenerationMode()}) and nothing else uses it: changing a flag,
+ * or removing the annotation, does not change the OpenAPI, TypeScript or Python output, nor any server
+ * behaviour. The {@code MyClassCreate} / {@code MyClassUpdate} variants are generated from the endpoints:
+ * an endpoint parameter annotated {@code @Valid @ValidGroup(GroupCreate.class)} (or {@code GroupUpdate})
+ * asks for the variant of that group, and the group name is appended to the type name. A request DTO
+ * dedicated to one endpoint needs neither this annotation nor {@code @ValidGroup}.
  *
- * <p>Behavior:
- * - When applied to a class, the ApiGenerationMode annotation specifies
- *   which API operations (read, create, update) should generate specific
- *   data structures. This can simplify the generated code by avoiding the
- *   creation of unnecessary structures.
+ * <p>Which properties a variant holds is decided by the validation constraints limited to groups
+ * ({@code @NotNull(groups = ...)}, {@code @Null(groups = ...)}), not by this annotation.
  *
- * <p>Example:
+ * <p>Example (the annotation is accepted and kept, with no generation effect):
  * <pre>{@code
- * @ApiGenerationMode(create = false, update = false)
+ * @ApiGenerationMode(create = true, update = true)
  * public class User {
  *     public String username;
- *     public String email;
  * }
  * }</pre>
- *
- * In this example, the User class will not generate separate data structures
- * for create and update operations in the client code, only for read operations.
- *
- * <p>The {@code MyClassCreate} / {@code MyClassUpdate} variants are the ones an endpoint asks for with
- * {@code @Valid @ValidGroup(GroupCreate.class)} / {@code @ValidGroup(GroupUpdate.class)}: the group name is
- * appended to the type name. A request DTO dedicated to one endpoint needs neither this annotation nor
- * {@code @ValidGroup}.
  */
 @Target({ ElementType.TYPE })
 @Retention(RetentionPolicy.RUNTIME)
 public @interface ApiGenerationMode {
 	/**
-	 * Enable the generation of specific code for read access (generates object: MyClass).
-	 * @return true if a read data structure should be generated, true by default
+	 * Flag for read access. Read by no generator.
+	 * @return the flag, true by default
 	 */
 	boolean read() default true;
 
 	/**
-	 * Enable the generation of specific code for create access (generates object: MyClassCreate).
-	 * @return true if a create data structure should be generated, false by default
+	 * Flag for create access. Read by no generator.
+	 * @return the flag, false by default
 	 */
 	boolean create() default false;
 
 	/**
-	 * Enable the generation of specific code for update access (generates object: MyClassUpdate).
-	 * @return true if an update data structure should be generated, false by default
+	 * Flag for update access. Read by no generator.
+	 * @return the flag, false by default
 	 */
 	boolean update() default false;
 

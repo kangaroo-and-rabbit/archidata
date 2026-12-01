@@ -359,7 +359,11 @@ public List<User> getAll() { ... }
 
 ### @ApiReadOnly
 
-Marks a field as read-only in the API. It cannot be set via POST (create) or PUT (update):
+Marks a field as read-only for the API clients. Generated clients flag it read-only (TypeScript `.readonly()`,
+Python `frozen=True`, OpenAPI `readOnly: true`) but keep it in the create and update types: leave it out of
+those with `@Null(groups = { GroupCreate.class, GroupUpdate.class })`. On the server a value sent by a client
+in a request body is ignored, and `update` skips the field unless `ForceReadOnlyField` is passed
+(`insert` writes it):
 
 ```java
 @ApiReadOnly
@@ -380,7 +384,8 @@ public String nickname;        // explicitly optional
 
 ### @ApiGenerationMode
 
-Controls which TypeScript types are generated for a model:
+Class-level marker with the flags `read`, `create` and `update`. **No generator reads the flags**: they change
+neither the generated types nor the server. The example below generates the same output without the annotation.
 
 ```java
 @ApiGenerationMode(create = true, update = true)
@@ -390,10 +395,9 @@ public class User extends OIDGenericDataSoftDelete {
 }
 ```
 
-This generates three TypeScript types: `User` (read), `UserCreate`, and `UserUpdate`.
-
-The write variants are the ones an endpoint asks for with `@Valid @ValidGroup(GroupCreate.class) User`
-(the group name is appended to the type name). For forms that send `null` (react-hook-form), see
+The types `User` (read), `UserCreate` and `UserUpdate` exist because endpoints take
+`@Valid @ValidGroup(GroupCreate.class) User` and `@Valid @ValidGroup(GroupUpdate.class) User` (the group name is
+appended to the type name); the fields of each come from the constraints limited to groups. For forms that send `null` (react-hook-form), see
 [TypeScript API Generation - Forms](typescript_api_generation.md#forms-react-hook-form-optional-fields-that-accept-null).
 
 

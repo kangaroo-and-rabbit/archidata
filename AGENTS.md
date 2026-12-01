@@ -191,7 +191,11 @@ Each point was checked against the code; the doc page gives the details.
   `Condition` refuses to run without exactly one `FilterValue`. See `doc/database_access.md`.
 - **`@ApiReadOnly`**: a property sent by a client in a request body is ignored (dropped by the
   server JSON provider registered by `registerArchidataJson`; records and `@JsonCreator` constructors are not
-  filtered). Server code can still write it with `insert`; `update` needs `ForceReadOnlyField`.
+  filtered). Server code can still write it with `insert`; `update` needs `ForceReadOnlyField`. In the generated
+  clients it is only a flag (TypeScript `.readonly()`, Python `frozen=True`, OpenAPI `readOnly: true`): the property
+  stays in the create and update types, which `@Null(groups = { GroupCreate.class, GroupUpdate.class })` removes.
+- **`@ApiGenerationMode`** (class): no generator and no server code reads its flags. The `XCreate` / `XUpdate`
+  types come from `@Valid @ValidGroup(GroupCreate/GroupUpdate.class)` on the endpoints.
 - **`MigrationEngine`**: the history is the `KAR_migration` collection. On an empty database
   only the initialization (`setInit`) runs, and the last migration is recorded as done (the
   migrations `add`ed are never played on a fresh install, so the init must create the final

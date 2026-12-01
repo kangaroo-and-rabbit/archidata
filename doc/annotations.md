@@ -40,8 +40,8 @@ Summary
 | [`GroupCreate` / `GroupUpdate` / `GroupRead` / `GroupPersistant` / `GroupWithContext`](#validation-groups) | Validation | Marker interfaces used as validation groups. |
 | [Bean Validation (`@NotNull`, `@Null`, `@Size`, ...)](#standard-bean-validation) | Validation | Standard constraints, also read by the generators. |
 | [`@ApiDoc`](#apidoc) | API generation | Description, example, group of a class, field or method. |
-| [`@ApiGenerationMode`](#apigenerationmode) | API generation | Which variants (read/create/update) of a class are generated. |
-| [`@ApiReadOnly`](#apireadonly) | API generation | Field excluded from create/update, and not written from the API. |
+| [`@ApiGenerationMode`](#apigenerationmode) | API generation | Class marker with `read`/`create`/`update` flags that no generator reads. |
+| [`@ApiReadOnly`](#apireadonly) | API generation | Read-only flag in generated clients; dropped from request bodies and skipped by `update`. |
 | [`@ApiNotNull`](#apinotnull) | API generation | Forces the nullability of a field in generated clients. |
 | [`@ApiOptionalIsNullable`](#apioptionalisnullable) | API generation | Zod `.nullable().optional()` for the given groups. |
 | [`@ApiInputOptional`](#apiinputoptional) | API generation | Optional form/body parameter in generated clients. |
@@ -447,8 +447,12 @@ public String login;
 
 ### @ApiGenerationMode
 
-Target: class. Which variants of the model are generated: `read` (`true`), `create` (`false`),
-`update` (`false`). Without it only the read type exists.
+Target: class. Flags `read` (`true`), `create` (`false`), `update` (`false`). **No generator and no server
+code reads these flags**: the annotation is copied into the generator model and nothing else, so changing it or
+removing it changes no generated output and no behaviour. The `XCreate` / `XUpdate` types come from the endpoints:
+a parameter annotated `@Valid @ValidGroup(GroupCreate.class)` (or `GroupUpdate`) asks for the variant of that
+group, with or without this annotation. The fields of a variant are chosen by the constraints limited to groups
+(`@NotNull(groups = ...)`, `@Null(groups = ...)`).
 
 ```java
 @ApiGenerationMode(create = true, update = true)
@@ -457,8 +461,12 @@ public class User { }
 
 ### @ApiReadOnly
 
-Targets: field, method. Excluded from the create and update variants; `update` / `updateById` also
-skip it unless `ForceReadOnlyField` is used. Applied to ids and timestamps.
+Targets: field, method (a getter or a setter counts like the field). In the generated clients the property
+**stays in every type, the create and update variants included**, flagged read-only: TypeScript Zod
+`.readonly()`, Python `Field(frozen=True)`, OpenAPI `readOnly: true`. To keep it out of the create and update
+variants, add `@Null(groups = { GroupCreate.class, GroupUpdate.class })` (the base models do). On the server,
+`update` / `updateById` skip it unless `ForceReadOnlyField` is used, and `insert` writes it. Applied to ids and
+timestamps.
 
 **Request bodies**: the JSON provider registered by `ContextGenericTools.registerArchidataJson(rc)` drops every
 `@ApiReadOnly` property (field, getter or setter) of a request body, as

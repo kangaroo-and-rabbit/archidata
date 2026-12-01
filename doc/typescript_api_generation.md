@@ -22,7 +22,8 @@ Annotations
 -----------
 
 - Use `@ApiDoc(description=..., example=...)` on models and fields to provide descriptions and examples in the generated TypeScript code.
-- Use `@ApiGenerationMode(create = true, update = true)` on model classes to generate `*Create` and `*Update` TypeScript types in addition to the base read type.
+- The `*Create` and `*Update` TypeScript types are generated for the endpoints that take `@Valid @ValidGroup(GroupCreate.class)` (or `GroupUpdate`) on the model. `@ApiGenerationMode` is not needed for that: no generator reads its flags.
+- `@ApiReadOnly` becomes `.readonly()` on the Zod field and the field stays in the `*Create` and `*Update` types; use `@Null(groups = { GroupCreate.class, GroupUpdate.class })` to leave it out of them.
 
 See [Data Model - @ApiDoc](data_model.md#apidoc) and [Data Model - @ApiGenerationMode](data_model.md#apigenerationmode) for details, and the [annotations reference](annotations.md) for every API annotation.
 
@@ -97,7 +98,8 @@ generated type: `@Valid @ValidGroup(GroupCreate.class) User` is `UserCreate`
 `NV`). Pick the annotations from what the class is:
 
 **A data model read, created and edited** (one class, `X` / `XCreate` /
-`XUpdate`): the groups select the write variants.
+`XUpdate`): the groups of the endpoints select the write variants (the `@ApiGenerationMode` below is not
+read by the generator).
 
 ```java
 @JsonInclude(JsonInclude.Include.NON_NULL)

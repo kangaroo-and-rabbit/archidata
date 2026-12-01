@@ -6,10 +6,14 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Marks a method or field as read-only in the generated API.
+ * Marks a field (or its getter or setter) as read-only for the API clients.
  *
- * <p>When applied, the annotated element will not be included in create or update
- * operations of the generated client code.
+ * <p>In the generated clients the property stays in every generated type, the create and update
+ * variants included: it is only flagged read-only (TypeScript Zod {@code .readonly()}, Python pydantic
+ * {@code Field(frozen=True)}, OpenAPI {@code readOnly: true}). The generators do not leave it out of the
+ * create and update variants. What leaves a property out of those variants is a validation constraint
+ * limited to the groups, as the base models do with
+ * {@code @Null(groups = { GroupCreate.class, GroupUpdate.class })}.
  *
  * <p>It also has effects on the server: a property sent by a client in a request body is ignored
  * (dropped by the JSON provider that {@code ContextGenericTools.registerArchidataJson} registers; records and
