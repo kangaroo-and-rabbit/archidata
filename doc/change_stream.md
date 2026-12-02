@@ -449,9 +449,11 @@ used by the other integration tests (`ConfigureDb.configure()`):
   manager's write lock held); a client filter that throws does not take the event from the other
   listeners; a listener that throws an `AssertionError` ends the worker with an ERROR log and the
   `STOPPED` status, and the event reaches the listeners once the collection is watched again; a saved
-  position the server no longer has (aged to 1970 by the test database, the server answers 286) is
-  forgotten, the stream re-opens from now and delivers the next write, and a later watch does not use
-  that position again; a worker whose stream re-opened reports `RUNNING`.
+  position the server no longer has (aged to 1970 by the test database; the server answers 286 once its
+  oplog was truncated, the test database answers it in its place on a server whose oplog still begins
+  with the creation of the replica set, a fresh one as in the CI, which rightly resumes from an older
+  position) is forgotten, the stream re-opens from now and delivers the next write, and a later watch
+  does not use that position again; a worker whose stream re-opened reports `RUNNING`.
 - `TestChangeStreamCallFromListener`: a listener that calls each method changing the manager, and a
   client filter that calls `unwatchCollection()`, get an `IllegalStateException` naming the method,
   change nothing, and their worker dispatches the next event; the methods that take no lock work

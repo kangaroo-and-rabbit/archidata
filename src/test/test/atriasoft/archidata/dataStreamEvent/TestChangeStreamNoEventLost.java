@@ -22,7 +22,10 @@ import org.atriasoft.archidata.dataStreamEvent.ChangeNotificationListener;
 import org.atriasoft.archidata.dataStreamEvent.ChangeNotificationManager;
 import org.atriasoft.archidata.dataStreamEvent.ChangeStreamWorker;
 import org.atriasoft.archidata.dataStreamEvent.WorkerStatus;
+import org.bson.BsonArray;
 import org.bson.BsonDocument;
+import org.bson.BsonDouble;
+import org.bson.BsonInt32;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
 import org.bson.Document;
@@ -39,6 +42,8 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.mongodb.MongoCommandException;
+import com.mongodb.ServerAddress;
 import com.mongodb.client.ChangeStreamIterable;
 import com.mongodb.client.MongoChangeStreamCursor;
 import com.mongodb.client.MongoCollection;
@@ -76,11 +81,17 @@ import test.atriasoft.archidata.ConfigureDb;
  * <p>
  * A saved position the server no longer has (error 286, ChangeStreamHistoryLost) used to be retried every 5 s,
  * forever, and came back after an unwatch then a watch: the worker now forgets it, logs a WARN and re-opens its stream
- * from now, and the manager does not hand it to a later worker.
+ * from now, and the manager does not hand it to a later worker. The server answers 286 only when the first entry of
+ * its oplog is later than the position and is not the creation of the replica set: a server whose oplog was never
+ * truncated (a fresh one, as in the CI) resumes from a position older than its oplog, since no event can have been
+ * lost. The same database answers 286 in its place then, as the server does (see {@link #observed}).
  * </p>
  */
 public class TestChangeStreamNoEventLost {
+	private static final org.slf4j.Logger LOGGER = LoggerFactory.getLogger(TestChangeStreamNoEventLost.class);
 	private static final String COLLECTION_PREFIX = "TestChangeStreamNoEventLost_";
+	/** Seconds and increment of an aged position, in the hexadecimal of {@code _data}: second 1 of 1970. */
+	private static final String AGED_TIME = "0000000100000001";
 	private static final long WAIT_SECONDS = 10;
 	private static final long AWAIT_MS = 20;
 	private static final AtomicInteger RUN = new AtomicInteger();
@@ -95,7 +106,8 @@ public class TestChangeStreamNoEventLost {
 	private static final Map<String, CountDownLatch> IDLE = new ConcurrentHashMap<>();
 	/**
 	 * Collections whose change streams report a position aged to 1970, as one that left the oplog long ago: the
-	 * position the worker records when its stream is idle, and the manager saves when it stops the worker.
+	 * position the worker records when its stream is idle, and the manager saves when it stops the worker. A stream
+	 * resumed from such a position is refused with 286 (see {@link #observed}).
 	 */
 	private static final Set<String> AGED = ConcurrentHashMap.newKeySet();
 	/** Gate a change stream of the collection opened without a resume position waits for before it opens. */
@@ -148,7 +160,7 @@ public class TestChangeStreamNoEventLost {
 						toRun.run();
 					}
 				}
-				return observed(invoke(real, method, args), MongoCollection.class, (String) args[0], false);
+				return observed(invoke(real, method, args), MongoCollection.class, (String) args[0], null);
 			}
 			return invoke(real, method, args);
 		};
@@ -160,22 +172,39 @@ public class TestChangeStreamNoEventLost {
 	 * Wraps a collection, a change stream iterable or a change stream cursor of the driver: its change streams wait
 	 * {@link #AWAIT_MS} ms for a change, report their idle polls in {@link #IDLE}, report an aged position for the
 	 * collections of {@link #AGED}, and wait for the gate of {@link #GATES} before they open without a resume
-	 * position ({@code resumed} tells whether {@code resumeAfter} was called on the way).
+	 * position ({@code resumedFrom} is the position given to {@code resumeAfter} on the way, null without one).
+	 *
+	 * <p>
+	 * A stream resumed from an aged position is refused with 286 (ChangeStreamHistoryLost) when it opens: by the server
+	 * when its oplog no longer begins with the creation of the replica set (a server that has run for a while), by
+	 * this proxy otherwise, with the answer the server gives (code, name, label), after it closed the stream the server
+	 * opened. A server whose oplog was never truncated (a fresh one, as in the CI) rightly resumes from a position
+	 * older than its oplog: no event can have been lost.
+	 * </p>
 	 */
 	private static Object observed(
 			final Object target,
 			final Class<?> type,
 			final String collection,
-			final boolean resumed) {
+			final BsonDocument resumedFrom) {
 		final InvocationHandler handler = (proxy, method, args) -> {
 			Object receiver = target;
-			if (target instanceof final ChangeStreamIterable<?> iterable && "cursor".equals(method.getName())) {
-				if (!resumed) {
+			final boolean opens = target instanceof ChangeStreamIterable && "cursor".equals(method.getName());
+			if (opens) {
+				if (resumedFrom == null) {
 					passGate(collection);
 				}
-				receiver = iterable.maxAwaitTime(AWAIT_MS, TimeUnit.MILLISECONDS);
+				receiver = ((ChangeStreamIterable<?>) target).maxAwaitTime(AWAIT_MS, TimeUnit.MILLISECONDS);
 			}
+			// A server that has lost the position throws its 286 here
 			final Object result = invoke(receiver, method, args);
+			if (opens && isAged(resumedFrom) && result instanceof final MongoChangeStreamCursor<?> accepted) {
+				final ServerAddress address = accepted.getServerAddress();
+				accepted.close();
+				LOGGER.info("The server resumed {} from a position aged to 1970 (its oplog was never truncated): the"
+						+ " test answers 286 in its place", collection);
+				throw historyLost(collection, address);
+			}
 			if (target instanceof MongoChangeStreamCursor) {
 				if ("tryNext".equals(method.getName()) && result == null) {
 					idle(collection).countDown();
@@ -184,7 +213,8 @@ public class TestChangeStreamNoEventLost {
 					return aged((BsonDocument) result);
 				}
 			}
-			final boolean resumedNow = resumed || "resumeAfter".equals(method.getName());
+			final BsonDocument resumedNow = "resumeAfter".equals(method.getName()) ? (BsonDocument) args[0]
+					: resumedFrom;
 			if (result instanceof MongoChangeStreamCursor) {
 				return observed(result, MongoChangeStreamCursor.class, collection, resumedNow);
 			}
@@ -205,14 +235,33 @@ public class TestChangeStreamNoEventLost {
 	}
 
 	/**
-	 * The same position with its time set to the second 1 of 1970: the server answers 286 (ChangeStreamHistoryLost)
-	 * to a stream resumed from it. The first byte of {@code _data} is the type of the time, the next eight its
-	 * seconds and its increment.
+	 * The same position with its time set to the second 1 of 1970, before the first entry of any oplog: a stream
+	 * resumed from it is refused with 286 (see {@link #observed}). The first byte of {@code _data} is the type of the
+	 * time, the next eight its seconds and its increment.
 	 */
 	private static BsonDocument aged(final BsonDocument token) {
 		final String data = token.getString("_data").getValue();
-		return new BsonDocument("_data",
-				new BsonString(data.substring(0, 2) + "0000000100000001" + data.substring(18)));
+		return new BsonDocument("_data", new BsonString(data.substring(0, 2) + AGED_TIME + data.substring(18)));
+	}
+
+	private static boolean isAged(final BsonDocument token) {
+		return token != null && token.getString("_data").getValue().startsWith(AGED_TIME, 2);
+	}
+
+	/**
+	 * The error a server whose oplog no longer holds the position answers to the {@code aggregate} that resumes from
+	 * it: the code, name and label MongoDB 8.3 and 9.0 send (9.0 adds the resume time to the message). The driver
+	 * throws it from {@code cursor()}.
+	 */
+	private static MongoCommandException historyLost(final String collection, final ServerAddress address) {
+		final BsonDocument response = new BsonDocument("ok", new BsonDouble(0))
+				.append("errmsg",
+						new BsonString("Executor error during aggregate command on namespace: " + database.getName()
+								+ "." + collection + " :: caused by :: Resume of change stream was not possible, as"
+								+ " the resume point may no longer be in the oplog."))
+				.append("code", new BsonInt32(286)).append("codeName", new BsonString("ChangeStreamHistoryLost"))
+				.append("errorLabels", new BsonArray(List.of(new BsonString("NonResumableChangeStreamError"))));
+		return new MongoCommandException(response, address);
 	}
 
 	private static void passGate(final String collection) {
@@ -498,7 +547,7 @@ public class TestChangeStreamNoEventLost {
 		try {
 			saveAPositionThatLeftTheOplog(watched, received);
 
-			// The new worker resumes from it: the server answers 286, the worker forgets it and re-opens from now
+			// The new worker resumes from it: refused with 286, it forgets it and re-opens from now
 			manager.watchCollection(watched);
 			Assertions.assertTrue(idle(watched).await(WAIT_SECONDS, TimeUnit.SECONDS),
 					"the change stream of " + watched + " never re-opened");
