@@ -1,5 +1,26 @@
 # Migration Guide
 
+## Prochaine version (après v0.54.4) - JWT signés en ES256 (CHANGEMENT DE COMPORTEMENT)
+
+- `JWTWrapper.initLocalToken(kid, JWSAlgorithm.ES256)` génère une clé EC P-256 (en mémoire seulement, comme la clé
+  RSA) : signature de 86 caractères au lieu de 342. `initLocalToken(kid)` reste en RS256
+  (`JWTWrapper.DEFAULT_SIGNING_ALGORITHM`).
+- La clé publique (`initValidateToken`, ou celle du SSO lue par `initLocalTokenRemote` / `UpdateJwtPublicKey`) peut être
+  RSA (au moins 2048 bits, inchangé) ou EC P-256. Toute autre clé est refusée : autre courbe, clé symétrique `oct`,
+  `OKP`, `alg` qui ne correspond pas au type. `initValidateToken` applique maintenant ces contrôles (une clé RSA de moins
+  de 2048 bits y était acceptée) : une clé refusée est journalisée en ERROR et la précédente reste.
+- L'algorithme d'un jeton doit être celui de la clé connue : `RS256` pour une clé RSA, `ES256` pour une clé EC. Les
+  jetons `RS384`, `RS512` et `PS*`, acceptés jusqu'ici avec une clé RSA, sont refusés (archidata n'en a jamais signé).
+  Un jeton dans l'autre algorithme pris en charge demande un rafraîchissement de la clé du SSO (rotation de type).
+- **API** : `JWTWrapper.getPublicKeyJava()` retourne `java.security.PublicKey` (avant :
+  `java.security.interfaces.RSAPublicKey`) ; caster en `RSAPublicKey` ou `ECPublicKey` selon le besoin.
+- **Ordre de migration** : publier archidata, monter les backs qui lisent les jetons de karso (karideo, karusic, karoto,
+  karvox, karentory), puis seulement passer karso en ES256. Un back resté en archidata 0.54.4 ou plus ancien ne sait pas
+  lire une clé EC : il garde l'ancienne clé et répond 401 à tous les jetons (kilik, kareatre et karanage, dépréciés,
+  sont dans ce cas).
+- Les tests qui lisaient les champs privés `rsaJWK` / `rsaPublicJWK` de `JWTWrapper` par réflexion doivent lire
+  `signingJWK` / `verificationJWK` (type `JWK`).
+
 ## Prochaine version (après v0.54.4) - Corrections de la couche données
 
 - L'annotation `@ApiAccessLimitation` (dépréciée depuis v0.30.0, aucun générateur ne la lisait) est supprimée, avec

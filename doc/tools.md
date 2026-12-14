@@ -200,7 +200,7 @@ Pitfalls of the client:
 JWT: `JWTWrapper`
 -----------------
 
-Token generation and validation, RSA key handling and the remote public key
+Token generation and validation, key handling (RSA in RS256, EC P-256 in ES256) and the remote public key
 refresh are described in [security.md](security.md). Nothing is repeated here.
 The nested class `JWTWrapper.PublicKey` is the DTO of the public key exchange;
 the top-level `tools.PublicKey` has the same shape, is not used by the

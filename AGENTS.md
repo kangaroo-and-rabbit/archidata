@@ -312,7 +312,10 @@ Each point was checked against the code; the doc page gives the details.
   never `System.getenv`. Never log a secret, only the name of its variable.
 - **Swagger and OpenAPI are off by default**: `openApiResource` and `SwaggerUiExternal` answer
   404 unless `API_DOC_ENABLED=true`. The Swagger UI files carry SRI hashes.
-- **JWT**: the audience is checked. The `aud` claim must list the application name given to
+- **JWT**: tokens are signed in `RS256` (RSA 2048, the default) or `ES256` (EC P-256,
+  `initLocalToken(kid, JWSAlgorithm.ES256)`; archidata 0.54.4 and older cannot read its key); the key is in memory
+  only. The algorithm of a token must be the one of the known key (RSA ≥ 2048 bits ↔ `RS256`, EC P-256 ↔ `ES256`),
+  any other key or algorithm is refused. The audience is checked. The `aud` claim must list the application name given to
   `AuthenticationFilter`; a token without `aud` is accepted only if its `application` claim equals
   it. `exp` is mandatory and `nbf` is checked. `SSO_ADDRESS` (public key) must be `https://`
   (`http://` only for `localhost` or a literal loopback IP, or for any host with

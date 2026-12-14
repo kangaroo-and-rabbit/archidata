@@ -20,8 +20,14 @@ import org.junit.jupiter.api.Test;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.ECDSASigner;
 import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.Curve;
+import com.nimbusds.jose.jwk.ECKey;
+import com.nimbusds.jose.jwk.OctetSequenceKey;
 import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
+import com.nimbusds.jose.jwk.gen.OctetSequenceKeyGenerator;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
@@ -38,6 +44,10 @@ class TestJwtSsoKey {
 	private static String weakKey;
 	private static final AtomicReference<String> RECEIVED_API_KEY = new AtomicReference<>();
 	private static final AtomicInteger TARGET_CALLS = new AtomicInteger();
+	/** Key of an SSO that switched to ES256 (rotation at its restart). */
+	private static ECKey ecKey;
+	private static ECKey p384Key;
+	private static OctetSequenceKey octKey;
 
 	private static void reply(final HttpExchange exchange, final String publicKey) throws IOException {
 		final byte[] data = ("{\"key\":"
@@ -55,12 +65,19 @@ class TestJwtSsoKey {
 		Assertions.assertNotNull(Common.ADMIN_TOKEN);
 		currentKey = JWTWrapper.getPublicKeyJson();
 		weakKey = new RSAKeyGenerator(1024, true).generate().toPublicJWK().toJSONString();
+		ecKey = new ECKeyGenerator(Curve.P_256).keyID("sso-es256").generate();
+		p384Key = new ECKeyGenerator(Curve.P_384).generate();
+		octKey = new OctetSequenceKeyGenerator(256).generate();
 		server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		server.createContext("/good/public_key", exchange -> {
 			RECEIVED_API_KEY.set(exchange.getRequestHeaders().getFirst("ApiKey"));
 			reply(exchange, currentKey);
 		});
 		server.createContext("/weak/public_key", exchange -> reply(exchange, weakKey));
+		server.createContext("/ec/public_key", exchange -> reply(exchange, ecKey.toPublicJWK().toJSONString()));
+		server.createContext("/p384/public_key", exchange -> reply(exchange, p384Key.toPublicJWK().toJSONString()));
+		server.createContext("/oct/public_key", exchange -> reply(exchange, octKey.toJSONString()));
+		server.createContext("/nokey/public_key", exchange -> reply(exchange, null));
 		server.createContext("/redirect/public_key", exchange -> {
 			exchange.getResponseHeaders().add("Location", baseUrl + "/target/public_key");
 			exchange.sendResponseHeaders(302, -1);
@@ -184,5 +201,47 @@ class TestJwtSsoKey {
 			JWTWrapper.setRefreshTrigger(null);
 		}
 		Assertions.assertEquals(1, refreshes.get());
+	}
+
+	@Test
+	void rotationOfTheSsoFromRsaToEcIsFollowed() throws Exception {
+		// The SSO restarted with an ES256 key: its new tokens reach a server that still knows the RSA key.
+		final SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.ES256).type(JOSEObjectType.JWT).build(),
+				new JWTClaimsSet.Builder().subject(new ObjectId().toHexString()).issuer("Karso")
+						.expirationTime(Date.from(Instant.now().plusSeconds(60))).build());
+		jwt.sign(new ECDSASigner(ecKey));
+		final String token = jwt.serialize();
+		final AtomicInteger refreshes = new AtomicInteger();
+		JWTWrapper.setRefreshTrigger(() -> {
+			refreshes.incrementAndGet();
+			try {
+				// What the refresh thread of UpdateJwtPublicKey does.
+				JWTWrapper.initLocalTokenRemote(baseUrl + "/ec/", "test");
+			} catch (final Exception ex) {
+				throw new IllegalStateException(ex);
+			}
+		});
+		try {
+			Assertions.assertNull(JWTWrapper.validateToken(token, "Karso", null), "the RSA key is still known");
+			Assertions.assertEquals(1, refreshes.get());
+			Assertions.assertEquals(ecKey.toPublicJWK().toJSONString(), JWTWrapper.getPublicKeyJson());
+			Assertions.assertNotNull(JWTWrapper.validateToken(token, "Karso", null));
+			// The tokens of the old RSA key are refused from now on.
+			Assertions.assertNull(JWTWrapper.validateToken(Common.ADMIN_TOKEN, "Karso", null));
+		} finally {
+			JWTWrapper.setRefreshTrigger(null);
+			JWTWrapper.initValidateToken(currentKey);
+		}
+		Assertions.assertNotNull(JWTWrapper.validateToken(Common.ADMIN_TOKEN, "Karso", null));
+	}
+
+	@Test
+	void otherCurvesSymmetricKeysAndMissingKeysAreRefused() {
+		for (final String path : new String[] { "/p384/", "/oct/", "/nokey/" }) {
+			final IOException ex = Assertions.assertThrows(IOException.class,
+					() -> JWTWrapper.initLocalTokenRemote(baseUrl + path, "test"), path);
+			Assertions.assertFalse(ex.getMessage().contains(octKey.getKeyValue().toString()), "no key material");
+			Assertions.assertEquals(currentKey, JWTWrapper.getPublicKeyJson(), path);
+		}
 	}
 }

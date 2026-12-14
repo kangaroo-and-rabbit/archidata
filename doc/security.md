@@ -9,7 +9,8 @@ Overview
 
 The security system consists of:
 1. **AuthenticationFilter** — a JAX-RS filter that intercepts all requests and validates tokens
-2. **JWTWrapper** — handles JWT token generation and validation (RSA 2048-bit, RS256)
+2. **JWTWrapper** — handles JWT token generation and validation (RSA 2048-bit in RS256 by default, or EC P-256
+   in ES256)
 3. **UserByToken** — represents the authenticated user extracted from the token
 4. **MySecurityContext** — provides role and permission checks in your endpoints
 5. **@RightAllowed** — annotation for fine-grained resource-level access control
@@ -61,9 +62,25 @@ Setting Up JWT
 For standalone servers that issue their own tokens:
 
 ```java
-// Generate RSA key pair with a base UUID
+// Generate an RSA key pair (RS256) with a base UUID as key id
 JWTWrapper.initLocalToken("my-application-uuid");
+// Or an EC P-256 key pair (ES256)
+JWTWrapper.initLocalToken("my-application-uuid", JWSAlgorithm.ES256);
 ```
+
+The key pair lives in memory only: a new one is drawn at each call (so at each start), the private key is
+never written anywhere, and the tokens signed with the previous key are refused from then on.
+`JWTWrapper.SUPPORTED_ALGORITHMS` lists the two algorithms (`RS256`, `ES256`); any other one throws an
+`IllegalArgumentException` and keeps the keys in place. `ES256` gives the same token about 256 characters
+shorter: its signature takes 86 base64url characters instead of 342 (a user token of karso: 363 characters
+instead of 619). The header keeps `typ: JWT` in both cases.
+
+`RS256` stays the default (`JWTWrapper.DEFAULT_SIGNING_ALGORITHM`) because archidata 0.54.4 and older only
+check RSA keys: an application on such a version cannot read an EC public key, keeps its previous key and
+answers 401 to every token. Switch the SSO to `ES256` only once every application that reads its tokens runs
+an archidata that knows it. The switch is an ordinary key rotation: after the restart of the SSO, a token in
+the other algorithm asks the applications for a refresh of the public key (see below) and they get the new key,
+whatever its type.
 
 ### Connect to a remote SSO
 
@@ -83,7 +100,10 @@ The fetch is protected:
   on the path replace the key, then forge tokens;
 - connection timeout 5 s, read timeout 10 s, answer bounded to 64 KiB, redirections not followed (they
   would carry `SSO_TOKEN` elsewhere);
-- an RSA key under 2048 bits is refused; the thumbprint of a new key is logged at INFO;
+- the key is an RSA key of at least 2048 bits or an EC key on the curve P-256; any other key is refused (an
+  EC key on another curve such as P-384 or secp256k1, a symmetric `oct` key, an `OKP` key, a key whose `alg`
+  is not the one of its type); the type may change from one fetch to the next; the algorithm and the
+  thumbprint of a new key are logged at INFO;
 - `SSO_TOKEN` and the answer are never logged.
 
 A refused `SSO_ADDRESS` fails loudly at startup: `new UpdateJwtPublicKey()` throws an
@@ -99,7 +119,8 @@ services:
       SSO_ALLOW_INSECURE: "true"  # internal Docker network only
 ```
 
-A token with an unknown signature asks the thread for an immediate refresh (the SSO may have rotated its
+A token with an unknown signature, or signed in the other supported algorithm (`ES256` while the known key is
+RSA, or `RS256` while it is EC), asks the thread for an immediate refresh (the SSO may have rotated its
 key), at most once per `JWTWrapper.MIN_REFRESH_INTERVAL` (60 s): anonymous clients sending bad tokens
 cannot make the server hammer the SSO. Invalid, expired or malformed tokens are logged at WARN without a
 stack trace.
@@ -111,6 +132,10 @@ For token validation only:
 ```java
 JWTWrapper.initValidateToken(publicKeyString);
 ```
+
+The key (a JWK) obeys the same rules as a key fetched from the SSO: a key that cannot be parsed or that is
+refused is logged at ERROR and the previous key stays. `JWTWrapper.getPublicKeyJava()` returns the key in use
+as a `java.security.PublicKey` (an `RSAPublicKey` or an `ECPublicKey`).
 
 ### Generate a token
 
@@ -572,7 +597,10 @@ with `TestAuthenticationFilter.APPLICATION_NAME`.
 
 ### Token validation
 
-`JWTWrapper.validateToken` checks the RSA signature (`alg=none` and HMAC tokens are refused), then the
+`JWTWrapper.validateToken` first takes the algorithm from the known public key, never from the token:
+`RS256` for an RSA key, `ES256` for an EC P-256 key. A token whose header names another algorithm is refused
+(`alg=none`, HMAC, `RS384`, `PS256`, `ES384`..., and `RS256` with an EC key or `ES256` with an RSA key), so
+that no key can be used with another algorithm than its own. Then it checks the signature, then the
 expiration: a token **without** `exp` is refused (it would be valid forever), as is an expired one. A
 `nbf` (not before) claim, when present, must not be later than now plus 30 s of clock tolerance
 (`JWTWrapper.MAX_CLOCK_SKEW_MS`). Then come the issuer and the audience. There is no revocation list: keep
