@@ -841,8 +841,11 @@ public class JWTWrapper {
 			final JWSAlgorithm expected = algorithmOf(publicKey);
 			final JWSAlgorithm received = signedJWT.getHeader().getAlgorithm();
 			if (expected == null || !expected.equals(received)) {
-				LOGGER.warn("JWT algorithm {} does not match the public key ({})", received, expected);
-				if (SUPPORTED_ALGORITHMS.contains(received)) {
+				// The name of an unknown algorithm comes from the token: never log it (log injection).
+				final boolean supported = SUPPORTED_ALGORITHMS.contains(received);
+				LOGGER.warn("JWT algorithm {} does not match the public key ({})",
+						supported ? received : "(not supported)", expected);
+				if (supported) {
 					// The SSO may have rotated its key to the other type: fetch the new one.
 					requestPublicKeyRefresh();
 				}
