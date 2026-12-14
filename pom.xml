@@ -357,6 +357,8 @@
 				<version>3.7.0</version>
 				<configuration>
 					<!-- Force sequential execution for tests sharing singleton ChangeNotificationManager -->
+					<!-- Heap capped: several builds run on the same machine -->
+					<argLine>-Xmx1g</argLine>
 					<forkCount>1</forkCount>
 					<reuseForks>true</reuseForks>
 					<runOrder>alphabetical</runOrder>
