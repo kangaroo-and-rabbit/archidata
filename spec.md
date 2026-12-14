@@ -159,6 +159,13 @@
   valides. Sans complète valide, elle est vide et rien n'est restauré. Une complète réussie retire les deltas datés
   après elle. Un delta d'une version antérieure ne porte pas ce nom : seule sa date le juge.
 - Les archives se trient par date et heure, pas par le texte du nom : après une migration, les formats cohabitent.
+- Chiffrement (I-02) : age v1, destinataires X25519 (Jagged), flux `tar → gzip → age → fichier`, jamais d'archive en
+  clair sur le disque. Le serveur n'a que les clés publiques (`BACKUP_AGE_RECIPIENTS`, `BACKUP_AGE_RECIPIENTS_FILE`,
+  réunies) ; la clé privée reste hors ligne. Sans clé configurée : clair et WARN au démarrage ; clé invalide ou privée :
+  le démarrage échoue. Aucune lecture de routine n'a besoin de la clé privée (noms, tailles, `.sha256` du fichier
+  chiffré) ; `storeDeltaIfChanged` compare avec les sommes du dernier delta écrit gardées en mémoire, jamais un index en
+  clair. Restauration hors ligne (`age -d`) ou clé passée en mémoire à `setRestoreIdentities` au moment de restaurer.
+  Plan : `plans/2026-12-14-sauvegardes-chiffrees.md`.
 
 ## Route des sauvegardes (`BackupResource`)
 

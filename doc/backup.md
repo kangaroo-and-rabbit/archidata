@@ -61,10 +61,12 @@ Archive format
 --------------
 
 - File name: `<baseName>_<sequence>.tar.gz`, in the directory given to the
-  constructor (created if missing). The archive is first written to a hidden
-  file `.<name>_tmp` then moved into place, so a crash never leaves a truncated
-  archive under the final name. A failed store deletes this file: it is a
-  partial dump in clear, and neither `clean(...)` nor a listing sees it.
+  constructor (created if missing), or `<baseName>_<sequence>.tar.gz.age` when
+  the engine has age recipients (see [Encryption](#encryption)). The archive is
+  first written to a hidden file `.<name>_tmp` then moved into place, so a crash
+  never leaves a truncated archive under the final name. A failed store deletes
+  this file: it is a partial dump (in clear when the engine does not encrypt),
+  and neither `clean(...)` nor a listing sees it.
 - One tar entry per collection: `<collection>.json`, newline-delimited JSON, one
   document per line. A big collection is split in chunks
   `<collection>__000001.json`, `__000002.json`... when a chunk reaches
@@ -80,21 +82,119 @@ Archive format
   restored with a warning, unless `setRequireChecksum(true)`. `clean(...)`
   deletes the sidecar with its archive. The sum detects a corruption or an
   accidental change, not a deliberate one by someone who can write both files.
+  For an encrypted archive it is the sum of the encrypted file, so
+  `sha256sum -c` checks it without the private key.
 
 Security
 --------
 
-**An archive holds the whole database in clear**: every field of every
-document, `@DataNotRead` ones included (password hashes, tokens), the change
-journal, and the media files. Only the `@DataEncrypt` fields stay encrypted, as
-long as their keys are not stored with the archives. archidata does not encrypt
-the archives yet.
+**An archive holds the whole database**: every field of every document,
+`@DataNotRead` ones included (password hashes, tokens), the change journal, and
+the media files. Configure age recipients so that it is encrypted
+([Encryption](#encryption)); without them it is written in clear, and only the
+`@DataEncrypt` fields stay encrypted, as long as their keys are not stored with
+the archives.
 
 - The archive and its sidecar are created `rw-------` (owner only) on a POSIX
   file system; a store directory created by the engine is `rwx------`. An
   existing directory keeps its permissions: make it private to the service.
-- Do not store the archives on a volume shared with other services or users,
-  and encrypt them (outside archidata) before they leave the server.
+- Do not store the archives on a volume shared with other services or users.
+  Encryption does not replace this: the names and sizes stay readable, and a
+  deleted or replaced archive is not detected by the encryption.
+
+Encryption
+----------
+
+The archives are encrypted with [age](https://age-encryption.org) (format
+`age-encryption.org/v1`, X25519 recipients), through the Java library
+[Jagged](https://github.com/exceptionfactory/jagged) (Apache 2.0, JDK crypto
+only). The server holds only **public keys** (`age1...`): it can write archives
+but never read them back. The private key stays offline (a USB key), and is only
+needed to restore. One key pair per deployment serves every application.
+
+The stream is `tar → gzip → age → file`: the clear archive is never written to
+the disk, not even as a temporary file.
+
+### Key generation
+
+On an offline machine, with the reference tool (`age` package):
+
+```bash
+age-keygen -o key.txt          # prints "Public key: age1..."
+```
+
+Keep `key.txt` offline (two copies on two USB keys, or two key pairs, one per
+USB key). Only the `age1...` line goes to the server.
+
+### Configuration
+
+| Variable | Content |
+|---|---|
+| `BACKUP_AGE_RECIPIENTS` | one or more `age1...` public keys, separated by commas or blanks |
+| `BACKUP_AGE_RECIPIENTS_FILE` | path of a file of public keys, one per line, `#` comments and blank lines ignored (the format of `age -R`) |
+
+Both may be set: the archive is encrypted for the union of the keys (each of
+them can decrypt it alone). These are public keys, not secrets: they do not go
+through `SecretReader`. `BackupService` reads them at construction; a key that
+is not a valid `age1...` recipient, an `AGE-SECRET-KEY-...` given by mistake
+(refused without being written in the error), or a file that can not be read or
+holds no key makes the construction throw, so the application does not start.
+With neither variable set, the archives stay in clear and `BackupService` logs a
+`WARN` at startup: existing deployments keep working. A `BackupEngine` used
+alone takes the keys with `setAgeRecipients(Collection<String>)`.
+
+### What stays in clear
+
+Nothing of the content: collection names, documents and media are inside the
+encrypted stream. Visible to whoever reads the folder:
+
+- the file names: base name, date and time of each backup, full / delta /
+  partial type, date of the full a delta is based on;
+- the sizes and modification times of the files, so the rhythm of the changes;
+- the `.sha256` sidecar, the sum of the encrypted file (it reveals nothing of the
+  content).
+
+No index or clear copy of the content is written anywhere. `storeDeltaIfChanged`
+needs to compare a new delta with the previous one: for an encrypted archive the
+engine keeps the sums of the delta it wrote last **in memory only**, so after a
+restart the first delta is always kept (see
+[Full, delta and restore](#full-delta-and-restore)).
+
+### Restore
+
+The private key is never configured on the server. Two ways:
+
+1. **Offline (recommended)**: copy the archive and its sidecar, check and
+   decrypt them on the machine that holds the key, then restore the clear
+   archive:
+
+   ```bash
+   sha256sum -c karoto_2026-12-14_03:00:00.000_full.tar.gz.age.sha256
+   age -d -i key.txt -o karoto_2026-12-14_03:00:00.000_full.tar.gz \
+       karoto_2026-12-14_03:00:00.000_full.tar.gz.age
+   ```
+
+   then `engine.restoreFile(clearArchive, collection)` /
+   `restoreDeltaFile(clearDelta)` on an engine pointed at the folder of the
+   decrypted files (a clear archive without sidecar is restored with a warning,
+   unless `setRequireChecksum(true)`). Delete the clear files afterwards.
+2. **On the fly**: a restore tool calls `engine.setRestoreIdentities(content)`
+   with the content of `key.txt`, read from the USB key at the moment of the
+   restore; it is kept in memory only, never written, and `setRestoreIdentities(null)`
+   forgets it. `restoreFile`, `restoreDeltaFile`, `restore(sequence)` and
+   `restoreLatest` then decrypt as they read. `restoreLatest` first checks that
+   the keys given open every archive of the chain, so a missing key stops it
+   before anything is written.
+
+Without the key, restoring an encrypted archive throws an `IOException` that
+names the offline procedure, before anything is written. A wrong key throws an
+`IOException` too. Neither `BackupService` nor `BackupResource` has a restore
+route.
+
+A truncated or modified encrypted archive fails at decryption (age authenticates
+each 64 KiB chunk and the last one): the restore stops with an `IOException`,
+possibly after earlier chunks were applied, as for a damaged clear archive, which
+the `.sha256` check run first prevents.
 
 Restoring an archive whose origin is not certain is bounded:
 
@@ -196,7 +296,11 @@ stop the next one, the `.sha256` plays no part, and a delta that can not be read
 keeps the new archive. The comparison sees the content, not the
 dates: a `counters` document, an undated document changed in place or a document
 removed since the previous delta make a new archive. The first delta after a full
-has nothing to be compared with and is always kept. It works on database-only
+has nothing to be compared with and is always kept. An encrypted delta can not be
+read back without the private key: the engine compares the clear stream with the
+sums of the delta it wrote last, kept in memory (never on the disk) and only
+while that delta is still the latest file; the first delta after a restart is
+therefore always kept. It works on database-only
 archives: with the media, the archive always differs and is always kept.
 
 Limits of a delta, by design: it never records deletions (a restore does not
@@ -441,7 +545,14 @@ mounted. Its message names the folder: it must not reach a client.
 
 On a read-only container, the folder must be a volume: the constructor throws
 `IOException` when it cannot create it. An existing folder is set to `rwx------`,
-with a WARN when that fails: the archives are in clear.
+with a WARN when that fails: the names of the archives tell the backup times, and
+without age recipients their content is in clear.
+
+The constructor reads `BACKUP_AGE_RECIPIENTS` and `BACKUP_AGE_RECIPIENTS_FILE`
+([Encryption](#encryption)): with keys it logs at `INFO` the number of
+recipients, without them a `WARN` says that the backups are not encrypted. An
+invalid key or file makes it throw. The admin page lists the encrypted archives
+like the others (`name` ends with `.tar.gz.age`).
 
 The service writes chunks of 4 MiB, about 8 MiB of memory during a backup, so that
 the nightly run and the deltas fit on a server already busy with imports.
@@ -470,7 +581,8 @@ generators need the class.
 
 **No route exposes the content of an archive.** There is no download, no restore,
 no deletion, and no parameter that names a file: an archive holds the password
-hashes and the whole catalog in clear, and neither its content, its name nor its
+hashes and the whole catalog (in clear when it is not encrypted, and an encrypted
+one is still not meant to leave the server this way), and neither its content, its name nor its
 path leave the server. Keep it that way: a new route here is a security decision,
 not a convenience. The retention of `BackupService` deletes archives, but it is no
 route: nothing a client sends chooses what goes.
@@ -509,6 +621,9 @@ Reference
 | `setRestoreBatchMaxBytes(int)`, `setRestoreBatchMaxDocuments(int)` | `insertMany` batch bounds at restore |
 | `setRestoreRelaxedWriteConcern(boolean)` | see above |
 | `setRequireChecksum(boolean)` | refuse an archive without `.sha256` sidecar (default `false`: warning) |
+| `setAgeRecipients(Collection<String>)` | encrypt the next archives for these `age1...` public keys (empty: clear); an invalid key or a private key throws `IllegalArgumentException` |
+| `getAgeRecipients()` / `isEncrypted()` | the recipients, and whether the archives are encrypted |
+| `setRestoreIdentities(String)` | content of an age identity file (`key.txt`), in memory only, to restore `.tar.gz.age` archives; `null` forgets it |
 | `setRestoreMaxEntryBytes(long)`, `setRestoreMaxTotalBytes(long)`, `setRestoreMaxLineChars(int)` | restore bounds (64 GiB, 1 TiB, 64 Mi characters) |
 | `checksumPath(Path)` (static), `SUFFIX_SHA256` | path of the sidecar of an archive |
 | `deltaSequence(String, Date)` (static) | sequence of a delta that names its full |

@@ -179,6 +179,12 @@
 			<artifactId>commons-compress</artifactId>
 			<version>1.28.0</version>
 		</dependency>
+		<!-- age encryption (X25519 recipients) of the backup archives: Apache 2.0, JDK crypto only -->
+		<dependency>
+			<groupId>com.exceptionfactory.jagged</groupId>
+			<artifactId>jagged-x25519</artifactId>
+			<version>1.0.0</version>
+		</dependency>
 		<!--
 		************************************************************ 
 		** TEST dependency                                        **

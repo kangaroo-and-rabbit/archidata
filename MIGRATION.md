@@ -1,5 +1,21 @@
 # Migration Guide
 
+## Prochaine version (après v0.55.2) - Sauvegardes chiffrées avec age (NOUVEAU, sans effet tant que non configuré)
+
+- `BackupService` chiffre les archives avec age (destinataires X25519) dès que `BACKUP_AGE_RECIPIENTS` (clés publiques
+  `age1...` séparées par des virgules ou des blancs) ou `BACKUP_AGE_RECIPIENTS_FILE` (un fichier au format `age -R`)
+  est défini. Les archives s'appellent alors `<base>_<séquence>.tar.gz.age` ; le `.sha256` est la somme du fichier
+  chiffré. Sans variable, rien ne change (archives en clair) et un WARN le signale au démarrage.
+- Une clé invalide, une clé privée `AGE-SECRET-KEY-...` mise par erreur, ou un fichier illisible ou sans clé empêchent
+  la construction de `BackupService` : l'application ne démarre pas.
+- La clé privée ne va jamais sur le serveur. Restauration hors ligne (`age -d -i key.txt`, puis `restoreFile` sur
+  l'archive en clair) ou `BackupEngine.setRestoreIdentities(contenu de key.txt)` au moment de la restauration
+  (mémoire seulement). Sans clé, restaurer une archive `.age` lève une `IOException` avant d'écrire quoi que ce soit.
+- `storeDeltaIfChanged` ne peut pas relire un delta chiffré : il compare avec le dernier delta écrit, gardé en
+  mémoire ; le premier delta après un redémarrage est toujours gardé.
+- Les anciennes archives en clair restent lisibles, listées et soumises à la rétention avec les nouvelles ; elles
+  disparaissent au fil de la rétention. Procédure : [doc/backup.md](doc/backup.md#encryption).
+
 ## Prochaine version (après v0.54.4) - JWT signés en ES256 (CHANGEMENT DE COMPORTEMENT)
 
 - `JWTWrapper.initLocalToken(kid, JWSAlgorithm.ES256)` génère une clé EC P-256 (en mémoire seulement, comme la clé

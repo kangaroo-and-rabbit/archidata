@@ -44,6 +44,11 @@ record BackupFileInfo(
 		if (timeCompare != 0) {
 			return timeCompare;
 		}
-		return this.sequence.compareTo(other.sequence);
+		final int sequenceCompare = this.sequence.compareTo(other.sequence);
+		if (sequenceCompare != 0) {
+			return sequenceCompare;
+		}
+		// Same sequence in clear and encrypted (a store switched to encryption): the encrypted one, written last, wins.
+		return String.valueOf(this.path.getFileName()).compareTo(String.valueOf(other.path.getFileName()));
 	}
 }

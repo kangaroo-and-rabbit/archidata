@@ -22,6 +22,7 @@ import org.atriasoft.archidata.dataAccess.DBAccessMongo;
 import org.atriasoft.archidata.exception.DataAccessException;
 import org.atriasoft.archidata.journal.ChangeJournalEngine;
 import org.atriasoft.archidata.migration.model.Migration;
+import org.atriasoft.archidata.tools.ConfigBaseVariable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -110,6 +111,12 @@ public final class BackupService {
 	/**
 	 * Create the service and its folder, private to the service when it is created here, and delete the temporary files
 	 * a backup of this base left when the process was killed.
+	 * <p>
+	 * The archives are encrypted for the age public keys of {@code BACKUP_AGE_RECIPIENTS} and
+	 * {@code BACKUP_AGE_RECIPIENTS_FILE} ({@link ConfigBaseVariable#getBackupAgeRecipients()}); without any, they are
+	 * written in clear and a WARN says so. A key that is not an age public key, or a recipients file that can not be
+	 * read, throws here ({@code IllegalArgumentException} / {@code IllegalStateException}): the server does not start
+	 * with backups in clear by mistake.
 	 *
 	 * @param folder folder of the archives
 	 * @param baseName prefix of the archives: pass the name of the database ({@code ConfigBaseVariable.getDBName()})
@@ -179,6 +186,14 @@ public final class BackupService {
 		engine.addCollection(DBAccessMongo.COLLECTION_COUNTERS);
 		engine.addClass(Migration.class);
 		engine.checkRegisteredCollectionNames();
+		// Public keys only: the private key is never on the server, see doc/backup.md.
+		engine.setAgeRecipients(ConfigBaseVariable.getBackupAgeRecipients());
+		if (engine.isEncrypted()) {
+			LOGGER.info("Backups encrypted with age for {} recipient(s)", engine.getAgeRecipients().size());
+		} else {
+			LOGGER.warn("Backups are NOT encrypted: set BACKUP_AGE_RECIPIENTS or BACKUP_AGE_RECIPIENTS_FILE to an age "
+					+ "public key (age1...), see doc/backup.md");
+		}
 		BackupEngine.createPrivateDirectories(folder);
 		BackupEngine.restrictDirectory(folder);
 		engine.deleteAbandonedTemporaryFiles();

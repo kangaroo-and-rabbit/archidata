@@ -1,7 +1,15 @@
 package org.atriasoft.archidata.tools;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,6 +67,8 @@ public class ConfigBaseVariable {
 	private static String encryptKeysDir;
 	private static String corsAllowedOrigins;
 	private static String apiDocEnabled;
+	private static String backupAgeRecipients;
+	private static String backupAgeRecipientsFile;
 	private static Class<?>[] dbInterfacesClasses;
 
 	/**
@@ -404,6 +414,25 @@ public class ConfigBaseVariable {
 	}
 
 	/**
+	 * Sets the age public keys the backup archives are encrypted for ({@code BACKUP_AGE_RECIPIENTS}).
+	 * @param value the {@code age1...} recipients, separated by commas or blanks, may be {@code null}.
+	 */
+	public static void setBackupAgeRecipients(final String value) {
+		checkNotLocked("backupAgeRecipients");
+		backupAgeRecipients = value;
+	}
+
+	/**
+	 * Sets the file holding the age public keys the backup archives are encrypted for
+	 * ({@code BACKUP_AGE_RECIPIENTS_FILE}).
+	 * @param value path of a recipients file (one {@code age1...} per line, {@code #} comments), may be {@code null}.
+	 */
+	public static void setBackupAgeRecipientsFile(final String value) {
+		checkNotLocked("backupAgeRecipientsFile");
+		backupAgeRecipientsFile = value;
+	}
+
+	/**
 	 * Reloads all configuration values from environment variables and unlocks the configuration.
 	 * Only works if reconfiguration is allowed. Primarily used for testing.
 	 *
@@ -442,6 +471,8 @@ public class ConfigBaseVariable {
 		encryptKeysDir = System.getenv("DATA_ENCRYPT_KEYS_DIR");
 		corsAllowedOrigins = System.getenv("CORS_ALLOWED_ORIGINS");
 		apiDocEnabled = System.getenv("API_DOC_ENABLED");
+		backupAgeRecipients = System.getenv("BACKUP_AGE_RECIPIENTS");
+		backupAgeRecipientsFile = System.getenv("BACKUP_AGE_RECIPIENTS_FILE");
 		dbInterfacesClasses = new Class<?>[0];
 	}
 
@@ -852,5 +883,46 @@ public class ConfigBaseVariable {
 	 */
 	public static boolean getApiDocEnabled() {
 		return Boolean.parseBoolean(apiDocEnabled);
+	}
+
+	/**
+	 * Returns the age public keys ({@code age1...}) the backup archives are encrypted for: those of
+	 * {@code BACKUP_AGE_RECIPIENTS} (separated by commas or blanks) followed by those of the file named by
+	 * {@code BACKUP_AGE_RECIPIENTS_FILE} (the format of {@code age -R}: one per line, blank lines and lines starting with
+	 * {@code #} ignored), without duplicates. They are public keys, not secrets: the variable is accepted. The syntax of a
+	 * key is checked by the backup engine.
+	 * @return the recipients, empty when none is configured (the archives are then written in clear).
+	 * @throws IllegalStateException if the file is named but can not be read or holds no recipient: a mistake there must
+	 *         stop the startup, not leave the archives in clear.
+	 */
+	public static List<String> getBackupAgeRecipients() {
+		final Set<String> out = new LinkedHashSet<>();
+		if (backupAgeRecipients != null) {
+			for (final String item : backupAgeRecipients.split("[,\\s]+")) {
+				if (!item.isEmpty()) {
+					out.add(item);
+				}
+			}
+		}
+		if (backupAgeRecipientsFile != null && !backupAgeRecipientsFile.isBlank()) {
+			final List<String> lines;
+			try {
+				lines = Files.readAllLines(Path.of(backupAgeRecipientsFile.strip()), StandardCharsets.UTF_8);
+			} catch (final IOException | UncheckedIOException | InvalidPathException ex) {
+				throw new IllegalStateException("BACKUP_AGE_RECIPIENTS_FILE can not be read: " + ex.getMessage(), ex);
+			}
+			boolean found = false;
+			for (final String line : lines) {
+				final String item = line.strip();
+				if (!item.isEmpty() && !item.startsWith("#")) {
+					out.add(item);
+					found = true;
+				}
+			}
+			if (!found) {
+				throw new IllegalStateException("BACKUP_AGE_RECIPIENTS_FILE holds no recipient");
+			}
+		}
+		return List.copyOf(out);
 	}
 }

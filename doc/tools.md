@@ -61,6 +61,7 @@ as text.
 | `QUERY_STATISTICS_PERIOD` | `setQueryStatisticsPeriod` | `getQueryStatisticsPeriod()` | `*/10 * * * *` | cron expression of the report flush |
 | `CORS_ALLOWED_ORIGINS` | `setCorsAllowedOrigins` | `getCorsAllowedOrigins()` (`List<String>`) | none (`null`) | origins allowed by `CORSFilter`, comma separated; unset: any origin, without credentials (see [security](security.md#cors)) |
 | `API_DOC_ENABLED` | `setApiDocEnabled` | `getApiDocEnabled()` (`boolean`) | `false` | serve the OpenAPI specification and Swagger UI (`openApiResource`, `SwaggerUiExternal`); otherwise they answer 404 |
+| `BACKUP_AGE_RECIPIENTS`, `BACKUP_AGE_RECIPIENTS_FILE` | `setBackupAgeRecipients`, `setBackupAgeRecipientsFile` | `getBackupAgeRecipients()` (`List<String>`) | none: archives in clear, WARN at startup | age public keys (`age1...`) the [backups](backup.md#encryption) are encrypted for: the variable lists them separated by commas or blanks, the file one per line (`#` comments); both are merged. Public keys, not secrets. An unreadable file or one without any key throws `IllegalStateException` |
 | (none) | `setDbInterfacesClasses(Class<?>[])` | `getDbInterfacesClasses()` | empty array | a list carried to `DbConfig` and compared in its `equals` (`null` means no class: `new DbConfig()` then has an empty list); it registers no model (`DbConfig.getClasses()` is deprecated) |
 
 Empty strings are treated as "unset" only for the thumbnail and query-statistics

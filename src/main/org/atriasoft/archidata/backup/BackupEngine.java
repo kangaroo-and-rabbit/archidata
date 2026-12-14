@@ -12,6 +12,9 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 
+import java.nio.channels.Channels;
+import java.nio.channels.ReadableByteChannel;
+import java.nio.channels.WritableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
@@ -24,6 +27,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.DigestInputStream;
 import java.security.DigestOutputStream;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -68,6 +72,12 @@ import org.bson.json.JsonWriterSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.exceptionfactory.jagged.RecipientStanzaReader;
+import com.exceptionfactory.jagged.RecipientStanzaWriter;
+import com.exceptionfactory.jagged.framework.stream.StandardDecryptingChannelFactory;
+import com.exceptionfactory.jagged.framework.stream.StandardEncryptingChannelFactory;
+import com.exceptionfactory.jagged.x25519.X25519RecipientStanzaReaderFactory;
+import com.exceptionfactory.jagged.x25519.X25519RecipientStanzaWriterFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mongodb.WriteConcern;
 import com.mongodb.client.MongoCollection;
@@ -90,18 +100,23 @@ import com.mongodb.client.model.WriteModel;
  * and a caller-provided sequence string (typically a date such as {@code "2025-06-20"}).
  * A {@link RetentionPolicy} can be applied via {@link #clean} to automatically remove old backups.
  * <p>
- * <b>Security.</b> An archive holds the whole database <b>in clear</b> (every field, {@code @DataNotRead}
- * ones included; only the {@code @DataEncrypt} fields stay encrypted) and the media files. It is created
- * readable by its owner only ({@code rw-------} on a POSIX file system, as is a store directory created by
- * the engine), and a SHA-256 sum is written next to it ({@code <archive>.sha256}) and checked before any
- * restore. Keep the archives on a storage reserved to the service, and encrypt them outside archidata if
- * they leave it (no archive encryption yet).
+ * <b>Security.</b> An archive holds the whole database (every field, {@code @DataNotRead} ones included; the
+ * {@code @DataEncrypt} fields as stored) and the media files. With {@link #setAgeRecipients age recipients} (X25519
+ * public keys), it is encrypted while it is written, in the standard age format ({@code <archive>.tar.gz.age}): the
+ * clear archive never reaches the disk, and only the holder of a private key can read it ({@code age -d}). Without
+ * recipient, it is written in clear ({@code <archive>.tar.gz}). Either way it is created readable by its owner only
+ * ({@code rw-------} on a POSIX file system, as is a store directory created by the engine), and a SHA-256 sum of the
+ * file as written (the ciphertext when encrypted) is put next to it ({@code <archive>.sha256}) and checked before any
+ * restore. Store, listing, retention and the comparison of the deltas never need a private key; a restore of an
+ * encrypted archive needs {@link #setRestoreIdentities the private key}, given for that restore only.
  *
  * <p>
  * <b>Threads.</b> An instance is not synchronized. Its configuration (the setters, {@link #addClass},
  * {@link #addCollection}) is held in plain fields and in a {@code LinkedHashSet}; the other methods (store,
  * restore, snapshot, clean, list) only read it: none of them writes a field of the engine, each keeps its state
- * in local variables. So configure the engine first, then hand it to the other threads through a safe
+ * in local variables, except a store that records the sums of the archive it wrote in a plain field (to compare the
+ * next delta with an encrypted one; two stores of one engine must not run at the same time, as BackupService
+ * ensures). So configure the engine first, then hand it to the other threads through a safe
  * publication (a {@code final} field, an executor submission, a lock): from then on several threads may call
  * those methods, as {@code BackupService} does with its engine, configured in {@code createEngine} before the
  * service holds it. A setter or a registration called while another thread runs is not seen reliably, and
@@ -122,6 +137,12 @@ public class BackupEngine {
 	}
 
 	private static final String SUFFIX_TAR_GZ = ".tar.gz";
+	/** Suffix added to the name of an archive encrypted with age: {@code <archive>.tar.gz.age}. */
+	public static final String SUFFIX_AGE = ".age";
+	private static final String SUFFIX_TAR_GZ_AGE = SUFFIX_TAR_GZ + SUFFIX_AGE;
+	/** Start of an age private key, refused where a public key is expected (and never written in a message). */
+	private static final String AGE_SECRET_KEY_PREFIX = "AGE-SECRET-KEY-";
+	private static final String AGE_RECIPIENT_PREFIX = "age1";
 	private static final String SUFFIX_PARTIAL = "_partial";
 	private static final String SUFFIX_DELTA = "_delta";
 	/** Part of the name of a delta that holds the date of its full: {@code base<yyyyMMddHHmmssSSS>}. */
@@ -185,6 +206,26 @@ public class BackupEngine {
 	private long restoreMaxEntryBytes = DEFAULT_RESTORE_MAX_ENTRY_BYTES;
 	private long restoreMaxTotalBytes = DEFAULT_RESTORE_MAX_TOTAL_BYTES;
 	private int restoreMaxLineChars = DEFAULT_RESTORE_MAX_LINE_CHARS;
+	/** age public keys ({@code age1...}) the archives are encrypted for; empty: archives in clear. */
+	private List<String> ageRecipients = List.of();
+	/** Private keys given for a restore, in memory only; empty: an encrypted archive can not be restored. */
+	private List<RecipientStanzaReader> restoreIdentities = List.of();
+	/**
+	 * Sums of the last archive this engine wrote, to compare the next delta without reading an encrypted file. Written
+	 * and read by a store only: the stores of an engine run one after the other (BackupService's lock orders them).
+	 */
+	private StoredArchive lastStored = null;
+
+	/**
+	 * Sums of an archive written by this engine, kept in memory only.
+	 * @param fileName name of the archive in the store directory
+	 * @param contentSum SHA-256 of the tar.gz stream before encryption (the file itself when in clear)
+	 * @param fileSum SHA-256 of the file as written
+	 */
+	private record StoredArchive(
+			String fileName,
+			String contentSum,
+			String fileSum) {}
 
 	/**
 	 * Create a new backup engine.
@@ -297,6 +338,91 @@ public class BackupEngine {
 	 */
 	public void setRestoreMaxLineChars(final int value) {
 		this.restoreMaxLineChars = value;
+	}
+
+	/**
+	 * Encrypt the archives written from now on for these age recipients (X25519 public keys, {@code age1...}), in the
+	 * standard age format: {@code age -d -i key.txt archive.tar.gz.age > archive.tar.gz} decrypts one with any of the
+	 * matching private keys. The engine holds no private key: it can not read back what it wrote. An empty collection
+	 * writes the archives in clear again.
+	 * @param recipients the public keys, each one checked here
+	 * @throws IllegalArgumentException if one is not an age X25519 public key (a private key given by mistake is refused
+	 *         without being written in the message)
+	 */
+	public void setAgeRecipients(final Collection<String> recipients) {
+		final Set<String> checked = new LinkedHashSet<>();
+		for (final String recipient : recipients) {
+			final String key = recipient == null ? "" : recipient.strip();
+			if (key.regionMatches(true, 0, AGE_SECRET_KEY_PREFIX, 0, AGE_SECRET_KEY_PREFIX.length())) {
+				throw new IllegalArgumentException(
+						"An age private key was given as a backup recipient: give its public "
+								+ "key (age1...) and keep the private key offline");
+			}
+			try {
+				X25519RecipientStanzaWriterFactory.newRecipientStanzaWriter(key);
+			} catch (final GeneralSecurityException | RuntimeException ex) {
+				// A public key may be shown; anything else may be a secret pasted at the wrong place.
+				throw new IllegalArgumentException("Invalid age recipient (an X25519 public key age1... is expected): "
+						+ (key.startsWith(AGE_RECIPIENT_PREFIX) ? key : "<not shown>"), ex);
+			}
+			checked.add(key);
+		}
+		this.ageRecipients = List.copyOf(checked);
+	}
+
+	/**
+	 * @return the age public keys the archives are encrypted for, empty when they are written in clear
+	 */
+	public List<String> getAgeRecipients() {
+		return this.ageRecipients;
+	}
+
+	/** @return {@code true} when the archives written from now on are encrypted */
+	public boolean isEncrypted() {
+		return !this.ageRecipients.isEmpty();
+	}
+
+	/**
+	 * Give the private key(s) needed to restore an encrypted archive ({@code .tar.gz.age}) without decrypting it on disk
+	 * first. They are kept in memory by this engine only, never written: build an engine for the restore, give it the
+	 * key read from the offline medium, restore, then call this method with {@code null} (or drop the engine). Never put
+	 * a private key in the configuration of a server that writes backups.
+	 * @param identities the content of an age identity file, as {@code age-keygen} writes it: one
+	 *            {@code AGE-SECRET-KEY-1...} per line, blank lines and lines starting with {@code #} ignored; {@code null}
+	 *            or empty forgets the keys given before
+	 * @throws IllegalArgumentException if a line is not an age X25519 private key (the line is never shown)
+	 */
+	public void setRestoreIdentities(final String identities) {
+		if (identities == null || identities.isBlank()) {
+			this.restoreIdentities = List.of();
+			return;
+		}
+		final List<RecipientStanzaReader> readers = new ArrayList<>();
+		int lineNumber = 0;
+		for (final String line : identities.split("\\R")) {
+			lineNumber++;
+			final String key = line.strip();
+			if (key.isEmpty() || key.startsWith("#")) {
+				continue;
+			}
+			try {
+				readers.add(X25519RecipientStanzaReaderFactory.newRecipientStanzaReader(key));
+			} catch (final GeneralSecurityException | RuntimeException ex) {
+				// Neither the line nor the cause: both may hold the secret.
+				throw new IllegalArgumentException("Line " + lineNumber
+						+ " of the identities is not an age X25519 private key (AGE-SECRET-KEY-1...)");
+			}
+		}
+		if (readers.isEmpty()) {
+			throw new IllegalArgumentException("No age private key (AGE-SECRET-KEY-1...) in the identities given");
+		}
+		this.restoreIdentities = List.copyOf(readers);
+	}
+
+	/** @return {@code true} when the name is the one of an archive encrypted with age */
+	static boolean isEncryptedArchive(final Path archive) {
+		final Path name = archive.getFileName();
+		return name != null && name.toString().endsWith(SUFFIX_AGE);
 	}
 
 	/**
@@ -427,33 +553,112 @@ public class BackupEngine {
 		LOGGER.info("Checksum verified for {}", archive.getFileName());
 	}
 
-	private TarArchiveOutputStream openTarGzOutputStream(final Path tarGzPath, final MessageDigest digest)
-			throws IOException {
+	/**
+	 * Open the stream of a new archive: tar, then gzip, then (with recipients) age encryption, then the file. The
+	 * {@code fileDigest} sees the bytes of the file, the {@code contentDigest} (only with recipients) the tar.gz stream
+	 * before encryption: nothing in clear goes to the disk.
+	 */
+	private static TarArchiveOutputStream openTarGzOutputStream(
+			final Path tarGzPath,
+			final MessageDigest fileDigest,
+			final MessageDigest contentDigest,
+			final List<String> recipients) throws IOException {
 		createPrivateFile(tarGzPath);
 		final OutputStream fos = new DigestOutputStream(
 				Files.newOutputStream(tarGzPath, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING),
-				digest);
+				fileDigest);
 		try {
-			final GzipCompressorOutputStream gcos = new GzipCompressorOutputStream(fos);
+			final OutputStream content = recipients.isEmpty() ? fos
+					: new DigestOutputStream(new AgeEncryptingOutputStream(fos, recipients), contentDigest);
+			final GzipCompressorOutputStream gcos = new GzipCompressorOutputStream(content);
 			final TarArchiveOutputStream taos = new TarArchiveOutputStream(gcos);
 			taos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);
 			// Allow entries bigger than 8GiB (media files) with POSIX extended headers
 			taos.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX);
 			return taos;
-		} catch (final IOException e) {
+		} catch (final IOException | RuntimeException e) {
 			fos.close();
 			throw e;
 		}
 	}
 
+	/**
+	 * Encrypt what is written in the age format (X25519 recipients, 64 KiB chunks of ChaCha20-Poly1305), through the
+	 * Jagged library. Closing it writes the last chunk, then always closes the file stream, even when that write fails.
+	 */
+	private static final class AgeEncryptingOutputStream extends OutputStream {
+		private final OutputStream file;
+		private final OutputStream encrypted;
+
+		AgeEncryptingOutputStream(final OutputStream file, final List<String> recipients) throws IOException {
+			this.file = file;
+			final List<RecipientStanzaWriter> writers = new ArrayList<>();
+			try {
+				for (final String recipient : recipients) {
+					writers.add(X25519RecipientStanzaWriterFactory.newRecipientStanzaWriter(recipient));
+				}
+				final WritableByteChannel channel = new StandardEncryptingChannelFactory()
+						.newEncryptingChannel(Channels.newChannel(file), writers);
+				this.encrypted = Channels.newOutputStream(channel);
+			} catch (final GeneralSecurityException ex) {
+				throw new IOException("Cannot start the age encryption of the backup", ex);
+			}
+		}
+
+		@Override
+		public void write(final int value) throws IOException {
+			this.encrypted.write(value);
+		}
+
+		@Override
+		public void write(final byte[] buffer, final int offset, final int length) throws IOException {
+			this.encrypted.write(buffer, offset, length);
+		}
+
+		@Override
+		public void close() throws IOException {
+			try {
+				this.encrypted.close();
+			} finally {
+				this.file.close();
+			}
+		}
+	}
+
 	private TarArchiveInputStream openTarGzInputStream(final Path tarGzPath) throws IOException {
-		final InputStream fis = Files.newInputStream(tarGzPath);
+		final InputStream fis = openArchiveContent(tarGzPath);
 		try {
 			final GzipCompressorInputStream gcis = new GzipCompressorInputStream(fis);
 			return new TarArchiveInputStream(gcis);
-		} catch (final IOException e) {
+		} catch (final IOException | RuntimeException e) {
 			fis.close();
 			throw e;
+		}
+	}
+
+	/** Open the tar.gz stream of an archive: the file itself, or its decryption with the identities given. */
+	private InputStream openArchiveContent(final Path archive) throws IOException {
+		if (!isEncryptedArchive(archive)) {
+			return Files.newInputStream(archive);
+		}
+		final List<RecipientStanzaReader> identities = this.restoreIdentities;
+		if (identities.isEmpty()) {
+			throw new IOException("The archive " + archive.getFileName() + " is encrypted (age) and no private key was "
+					+ "given: call setRestoreIdentities for this restore, or decrypt it offline with "
+					+ "'age -d -i key.txt' and restore the clear file (see doc/backup.md)");
+		}
+		final ReadableByteChannel file = Files.newByteChannel(archive);
+		try {
+			return Channels
+					.newInputStream(new StandardDecryptingChannelFactory().newDecryptingChannel(file, identities));
+		} catch (final GeneralSecurityException ex) {
+			file.close();
+			// The cause is left out: it may describe the key.
+			throw new IOException("Cannot decrypt " + archive.getFileName()
+					+ ": none of the private keys given matches a recipient of the archive, or its header is damaged");
+		} catch (final IOException | RuntimeException ex) {
+			file.close();
+			throw ex;
 		}
 	}
 
@@ -1210,7 +1415,9 @@ public class BackupEngine {
 			final Date mediaModifiedSince,
 			final boolean onlyIfChanged) throws IOException, DataAccessException {
 		final Date now = Date.from(Instant.now());
-		final String fileName = archiveFileName(sequence);
+		final List<String> recipients = this.ageRecipients;
+		final boolean encrypted = !recipients.isEmpty();
+		final String fileName = archiveFileName(sequence, encrypted);
 		// Ensure the store directory exists (owner only when the engine creates it)
 		createPrivateDirectories(this.pathStore);
 		// Create a hidden file for the temporary generation
@@ -1220,14 +1427,17 @@ public class BackupEngine {
 		boolean stored = false;
 		try {
 			final MessageDigest digest = newSha256();
-			try (TarArchiveOutputStream tarOut = openTarGzOutputStream(outputFileTmp, digest)) {
+			final MessageDigest contentDigest = encrypted ? newSha256() : null;
+			try (TarArchiveOutputStream tarOut = openTarGzOutputStream(outputFileTmp, digest, contentDigest,
+					recipients)) {
 				strategy.backup(tarOut);
 				if (this.enableStoreOrRestoreData) {
 					backupDataToStream(tarOut, mediaModifiedSince);
 				}
 			}
 			final String sum = toHex(digest.digest());
-			if (onlyIfChanged && isLatestDelta(sum)) {
+			final String contentSum = contentDigest != null ? toHex(contentDigest.digest()) : sum;
+			if (onlyIfChanged && isLatestDelta(contentSum)) {
 				LOGGER.info("Backup delta identical to the previous one, not kept: {}", fileName);
 				return null;
 			}
@@ -1239,6 +1449,7 @@ public class BackupEngine {
 			Files.move(checksumTmp, checksumPath(outputFileFinal), StandardCopyOption.REPLACE_EXISTING);
 			Files.move(outputFileTmp, outputFileFinal, StandardCopyOption.REPLACE_EXISTING);
 			stored = true;
+			this.lastStored = new StoredArchive(fileName, contentSum, sum);
 			LOGGER.info("Backup done in file: {}", outputFileFinal);
 			LOGGER.debug("Store in path: {} [ END ]", outputFileFinal);
 		} finally {
@@ -1252,13 +1463,25 @@ public class BackupEngine {
 	}
 
 	/**
-	 * Compare a sum with the file of the delta a restore would apply, recomputed: a damaged archive does not stop the next
-	 * one, and its {@code .sha256} is not read. Any doubt keeps the new delta.
+	 * Compare the sum of a new tar.gz stream (before any encryption) with the delta a restore would apply. A delta in
+	 * clear is hashed again: a damaged archive does not stop the next one, and its {@code .sha256} is not read. An
+	 * encrypted delta can not be read without the private key, which the server does not hold: only the delta this engine
+	 * wrote is compared, with the sums it kept in memory, once the file on disk is checked to be the one written. After a
+	 * restart, the first delta is then always kept. Any doubt keeps the new delta.
 	 */
-	private boolean isLatestDelta(final String sum) {
+	private boolean isLatestDelta(final String contentSum) {
 		try {
 			final List<Path> chain = getLatestRestoreChain();
-			return chain.size() > 1 && sum.equals(sha256Of(chain.get(chain.size() - 1)));
+			if (chain.size() < 2) {
+				return false;
+			}
+			final Path latest = chain.get(chain.size() - 1);
+			if (!isEncryptedArchive(latest)) {
+				return contentSum.equals(sha256Of(latest));
+			}
+			final StoredArchive written = this.lastStored;
+			return written != null && written.fileName().equals(String.valueOf(latest.getFileName()))
+					&& written.contentSum().equals(contentSum) && written.fileSum().equals(sha256Of(latest));
 		} catch (final IOException ex) {
 			LOGGER.warn("Cannot read the previous delta, the new one is kept: {}", ex.getMessage());
 			return false;
@@ -1273,9 +1496,9 @@ public class BackupEngine {
 	 * @throws IOException if the store directory can not be read
 	 */
 	void deleteAbandonedTemporaryFiles() throws IOException {
-		final Pattern pattern = Pattern
-				.compile(Pattern.quote("." + this.baseName + "_") + "(.+)" + Pattern.quote(SUFFIX_TAR_GZ) + "(?:"
-						+ Pattern.quote(SUFFIX_SHA256) + ")?" + Pattern.quote(SUFFIX_TMP));
+		final Pattern pattern = Pattern.compile(Pattern.quote("." + this.baseName + "_") + "(.+)"
+				+ Pattern.quote(SUFFIX_TAR_GZ) + "(?:" + Pattern.quote(SUFFIX_AGE) + ")?(?:"
+				+ Pattern.quote(SUFFIX_SHA256) + ")?" + Pattern.quote(SUFFIX_TMP));
 		try (DirectoryStream<Path> stream = Files.newDirectoryStream(this.pathStore)) {
 			for (final Path file : stream) {
 				final Path name = file.getFileName();
@@ -1307,17 +1530,20 @@ public class BackupEngine {
 	 * Build the archive file name of a sequence. The sequence becomes part of a path: a separator, a
 	 * {@code ..} or a NUL is refused, so that it can never leave the store directory.
 	 */
-	private String archiveFileName(final String sequence) {
+	private String archiveFileName(final String sequence, final boolean encrypted) {
 		if (sequence != null && (sequence.contains("/") || sequence.contains("\\") || sequence.contains("..")
 				|| sequence.indexOf('\0') >= 0)) {
 			throw new IllegalArgumentException("Invalid backup sequence: '" + sequence + "'");
 		}
-		return this.baseName + (sequence != null ? "_" + sequence : "") + SUFFIX_TAR_GZ;
+		return this.baseName + (sequence != null ? "_" + sequence : "")
+				+ (encrypted ? SUFFIX_TAR_GZ_AGE : SUFFIX_TAR_GZ);
 	}
 
 	private void executeRestore(final String sequence) throws IOException, DataAccessException {
-		final String fileName = archiveFileName(sequence);
-		final Path restoreFileName = this.pathStore.resolve(fileName);
+		// The encrypted archive first: it is the one written when both exist (a store switched to encryption).
+		final Path encryptedFile = this.pathStore.resolve(archiveFileName(sequence, true));
+		final Path restoreFileName = Files.exists(encryptedFile) ? encryptedFile
+				: this.pathStore.resolve(archiveFileName(sequence, false));
 		if (!restoreFile(restoreFileName, null)) {
 			throw new IOException("Nothing restored from '" + restoreFileName
 					+ "': the database already has collections, restore needs an empty database");
@@ -1326,7 +1552,8 @@ public class BackupEngine {
 
 	/**
 	 * Backup registered collections to a tar.gz archive.
-	 * The archive is written to {@code pathStore/baseName_sequence.tar.gz}.
+	 * The archive is written to {@code pathStore/baseName_sequence.tar.gz}, or {@code baseName_sequence.tar.gz.age} when
+	 * {@link #setAgeRecipients age recipients} are set.
 	 * Only collections previously registered via {@link #addClass} or {@link #addCollection} are included.
 	 * @param sequence the sequence identifier appended to the backup filename (e.g. {@code "2025-05-16"})
 	 * @return the date at which the backup started
@@ -1372,8 +1599,10 @@ public class BackupEngine {
 	 * The comparison is the one of the whole content, so that it also sees what no date tells: a collection without
 	 * {@code updatedAt} (such as the {@code counters} the {@code BackupService} adds), the documents without
 	 * {@code updatedAt}, and a document deleted since the previous delta. It needs the archive,
-	 * which is written and then dropped, so its cost is the one of a delta. It rereads the file of the previous delta, and
-	 * survives a restart. The first delta after a full has nothing to be compared with and is always kept.
+	 * which is written and then dropped, so its cost is the one of a delta. A previous delta in clear is reread, which
+	 * survives a restart. An encrypted one can not be read without the private key: the engine compares the content with
+	 * the sums it kept in memory for the delta it wrote last (never written to disk), so the first delta after a restart
+	 * is always kept. The first delta after a full has nothing to be compared with and is always kept.
 	 * Only meaningful with {@code setEnableStoreOrRestoreData(false)}: the folders of the media have the current date in
 	 * the archive, which then always differs, and is kept.
 	 * @param sequence the sequence identifier appended to the backup filename (required)
@@ -1435,7 +1664,9 @@ public class BackupEngine {
 	 * target database must be empty; the media are restored too: the previous content of the media folder is
 	 * first moved into {@code history_restore}. If a specific collection name is given, only that collection is
 	 * restored and it must be empty, and the media folder is left as it is (nothing moved, nothing extracted).
-	 * @param restoreFileName path to the tar.gz archive to restore from
+	 * An encrypted archive ({@code .tar.gz.age}) is decrypted while it is read, with the keys given to
+	 * {@link #setRestoreIdentities}; without them it is refused before anything is written.
+	 * @param restoreFileName path to the tar.gz (or tar.gz.age) archive to restore from
 	 * @param collectionName name of a single collection to restore, or {@code null} to restore all
 	 * @return {@code true} if the restore succeeded, {@code false} if the database was not empty
 	 * @throws IOException if the archive cannot be read or a collection is not empty
@@ -1503,7 +1734,8 @@ public class BackupEngine {
 
 	/**
 	 * Restore all collections and media data from the archive identified by the given sequence.
-	 * The archive filename is resolved as {@code baseName_sequence.tar.gz} in the store directory.
+	 * The archive filename is resolved as {@code baseName_sequence.tar.gz.age} in the store directory when it exists
+	 * (it then needs {@link #setRestoreIdentities the private key}), {@code baseName_sequence.tar.gz} otherwise.
 	 * The target database must be empty: otherwise nothing is restored and an {@link IOException} is thrown
 	 * (unlike {@link #restoreFile(Path, String)}, which returns {@code false}).
 	 * @param sequence the sequence identifier of the archive to restore
@@ -1670,7 +1902,9 @@ public class BackupEngine {
 		if (!Files.isDirectory(this.pathStore)) {
 			return result;
 		}
-		try (DirectoryStream<Path> stream = Files.newDirectoryStream(this.pathStore, prefix + "*" + SUFFIX_TAR_GZ)) {
+		// The names alone tell everything listed here: an encrypted archive is never opened.
+		try (DirectoryStream<Path> stream = Files.newDirectoryStream(this.pathStore,
+				prefix + "*{" + SUFFIX_TAR_GZ + "," + SUFFIX_TAR_GZ_AGE + "}")) {
 			for (final Path filePath : stream) {
 				final Path name = filePath.getFileName();
 				if (name == null) {
@@ -1681,8 +1915,9 @@ public class BackupEngine {
 				if (fileName.startsWith(".")) {
 					continue;
 				}
-				// Extract the part between baseName_ and .tar.gz
-				String middle = fileName.substring(prefix.length(), fileName.length() - SUFFIX_TAR_GZ.length());
+				// Extract the part between baseName_ and .tar.gz (or .tar.gz.age)
+				final String suffix = fileName.endsWith(SUFFIX_TAR_GZ_AGE) ? SUFFIX_TAR_GZ_AGE : SUFFIX_TAR_GZ;
+				String middle = fileName.substring(prefix.length(), fileName.length() - suffix.length());
 				final boolean partial = middle.endsWith(SUFFIX_PARTIAL);
 				if (partial) {
 					middle = middle.substring(0, middle.length() - SUFFIX_PARTIAL.length());
@@ -1797,7 +2032,9 @@ public class BackupEngine {
 
 	/**
 	 * Restore the latest known state: restore the most recent full backup (the target database
-	 * must be empty) then apply the most recent delta based on it, if any.
+	 * must be empty) then apply the most recent delta based on it, if any. When one of them is encrypted, the private key
+	 * must have been given to {@link #setRestoreIdentities}: it is checked on every archive of the chain before anything
+	 * is written.
 	 * @return {@code true} if a full backup was found and restored, {@code false} when no valid one exists
 	 * @throws IOException if an archive cannot be read
 	 * @throws DataAccessException if the database connection fails
@@ -1807,6 +2044,15 @@ public class BackupEngine {
 		if (chain.isEmpty()) {
 			LOGGER.error("Nothing restored: no valid full backup in: {}", this.pathStore);
 			return false;
+		}
+		// Each encrypted archive of the chain is opened first (header and first chunk): a missing or wrong key stops the
+		// restore before the full is written, not between the full and its delta.
+		for (final Path archive : chain) {
+			if (isEncryptedArchive(archive)) {
+				try (TarArchiveInputStream probe = openTarGzInputStream(archive)) {
+					LOGGER.debug("Archive can be decrypted: {}", archive.getFileName());
+				}
+			}
 		}
 		if (!restoreFile(chain.get(0), null)) {
 			return false;

@@ -346,7 +346,10 @@ Each point was checked against the code; the doc page gives the details.
 - **Error answers**: a 500 and a 401 carry a generic message and an `oid`; the real cause is in
   the log under that `oid`. Throw a `FailException` for a message meant for the client.
 - **Backups**: archives are created `rw-------` with a `<archive>.sha256` file checked at restore;
-  they stay in clear (all fields, `@DataNotRead` included): protect the storage folder.
+  they are encrypted with age (`.tar.gz.age`) for the public keys of `BACKUP_AGE_RECIPIENTS` /
+  `BACKUP_AGE_RECIPIENTS_FILE`, and stay in clear (all fields, `@DataNotRead` included, WARN at startup) without them.
+  The private key never goes on the server: restore offline (`age -d -i key.txt`) or give it in memory at restore
+  time (`setRestoreIdentities`). Names, sizes and dates of the archives stay readable: protect the storage folder.
   `BackupResource` lists and starts backups (`ADMIN`) and has no route to download, restore or delete an archive:
   keep it so. `BackupService` applies a `RetentionPolicy` after each full backup that succeeds and at a start refused
   for lack of space (`null` as policy turns it off), which is no route: no client chooses what goes, and `clean` never
