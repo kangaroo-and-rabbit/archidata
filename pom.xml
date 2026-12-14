@@ -173,6 +173,19 @@
 			<artifactId>hibernate-validator</artifactId>
 			<version>9.2.0.Final</version>
 		</dependency>
+		<!-- Expression language of the constraint messages (${...} in the default message of @DecimalMax...):
+		     hibernate-validator 9.2 needs EL 6 (RecordELResolver), jersey-bean-validation still brings EL 5.
+		     Declared here, at a lower depth, so that the applications get EL 6 too. -->
+		<dependency>
+			<groupId>jakarta.el</groupId>
+			<artifactId>jakarta.el-api</artifactId>
+			<version>6.0.1</version>
+		</dependency>
+		<dependency>
+			<groupId>org.glassfish.expressly</groupId>
+			<artifactId>expressly</artifactId>
+			<version>6.0.0</version>
+		</dependency>
 		<!-- Support of compression in tar.gz for base archive -->
 		<dependency>
 			<groupId>org.apache.commons</groupId>
