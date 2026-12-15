@@ -7,9 +7,14 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.atriasoft.archidata.api.FrontGeneric;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -26,9 +31,21 @@ import jakarta.ws.rs.core.Response;
 class TestFrontGeneric {
 	private static Path root;
 
-	private static final class Front extends FrontGeneric {
+	private static class Front extends FrontGeneric {
 		Front(final Path folder) {
 			this.baseFrontFolder = folder.toString();
+		}
+
+		final AtomicInteger builds = new AtomicInteger();
+
+		@Override
+		protected void onManifestBuild() {
+			this.builds.incrementAndGet();
+		}
+
+		void setLimits(final long maxFileSize, final long revalidateMillis) {
+			this.manifestMaxFileSize = maxFileSize;
+			this.manifestRevalidateMillis = revalidateMillis;
 		}
 
 		void setIdentity(final String name, final String version, final String buildDate) {
@@ -153,6 +170,134 @@ class TestFrontGeneric {
 		// without identity: version and date are derived from the files
 		Assertions.assertEquals(16, manifest.get("version").asText().length());
 		Assertions.assertFalse(manifest.get("buildDate").asText().isEmpty());
+	}
+
+	private static List<String> pathsOf(final JsonNode manifest) {
+		final List<String> paths = new ArrayList<>();
+		for (final JsonNode item : manifest.get("files")) {
+			paths.add(item.get("path").asText());
+		}
+		return paths;
+	}
+
+	@Test
+	void hiddenFilesMediaAndHugeFilesAreNotListed() throws Exception {
+		final Path folder = Files.createDirectories(root.resolve("manifest-filter"));
+		Files.createDirectories(folder.resolve(".git"));
+		Files.writeString(folder.resolve("index.html"), "<html></html>", StandardCharsets.UTF_8);
+		Files.writeString(folder.resolve(".hidden.js"), "1", StandardCharsets.UTF_8);
+		Files.writeString(folder.resolve(".git/config.json"), "{}", StandardCharsets.UTF_8);
+		Files.write(folder.resolve("song.webm"), new byte[10]);
+		Files.write(folder.resolve("clip.mkv"), new byte[10]);
+		Files.write(folder.resolve("big.js"), new byte[100]);
+		final Front front = new Front(folder);
+		front.setLimits(50, 0);
+		Assertions.assertEquals(List.of("index.html"), pathsOf(manifestOf(front)));
+	}
+
+	@Test
+	void fallbackVersionDoesNotDependOnCreationOrder() throws Exception {
+		final Path one = Files.createDirectories(root.resolve("order-1"));
+		final Path two = Files.createDirectories(root.resolve("order-2"));
+		for (final String name : new String[] { "a.js", "b.js", "c.js", "d.css" }) {
+			Files.writeString(one.resolve(name), name, StandardCharsets.UTF_8);
+		}
+		for (final String name : new String[] { "d.css", "c.js", "b.js", "a.js" }) {
+			Files.writeString(two.resolve(name), name, StandardCharsets.UTF_8);
+		}
+		Assertions.assertEquals(manifestOf(new Front(one)).get("version").asText(),
+				manifestOf(new Front(two)).get("version").asText());
+	}
+
+	@Test
+	void manifestFollowsAFrontRebuiltInPlace() throws Exception {
+		final Path folder = Files.createDirectories(root.resolve("manifest-rebuilt"));
+		Files.writeString(folder.resolve("index.html"), "v1", StandardCharsets.UTF_8);
+		final Front fresh = new Front(folder);
+		fresh.setLimits(1 << 20, 0);
+		final String before = manifestOf(fresh).get("files").get(0).get("sha256").asText();
+		Files.writeString(folder.resolve("index.html"), "version 2", StandardCharsets.UTF_8);
+		final String after = manifestOf(fresh).get("files").get(0).get("sha256").asText();
+		Assertions.assertNotEquals(before, after);
+		// within the revalidation delay the kept manifest is answered
+		final Front slow = new Front(folder);
+		slow.setLimits(1 << 20, 3_600_000);
+		manifestOf(slow);
+		Files.writeString(folder.resolve("index.html"), "version 333", StandardCharsets.UTF_8);
+		Assertions.assertEquals(after, manifestOf(slow).get("files").get(0).get("sha256").asText());
+	}
+
+	@Test
+	void concurrentRequestsShareOneComputation() throws Exception {
+		final Path folder = Files.createDirectories(root.resolve("manifest-concurrent"));
+		for (int i = 0; i < 20; i++) {
+			Files.write(folder.resolve("f" + i + ".js"), new byte[200_000]);
+		}
+		final Front probe = new Front(folder);
+		final ExecutorService pool = Executors.newFixedThreadPool(8);
+		try {
+			final List<Future<byte[]>> results = new ArrayList<>();
+			for (int i = 0; i < 16; i++) {
+				results.add(pool.submit(() -> {
+					final Front front = new Front(folder) {
+						@Override
+						protected void onManifestBuild() {
+							probe.builds.incrementAndGet();
+						}
+					};
+					return (byte[]) front.retrive1(segments("karbone-manifest.json")).getEntity();
+				}));
+			}
+			for (final Future<byte[]> result : results) {
+				Assertions.assertTrue(result.get().length > 0);
+			}
+		} finally {
+			pool.shutdownNow();
+		}
+		Assertions.assertEquals(1, probe.builds.get());
+	}
+
+	@Test
+	void failureIsKeptAFewSeconds() throws Exception {
+		final Path folder = root.resolve("manifest-late");
+		final Front front = new Front(folder);
+		Assertions.assertThrows(NotFoundException.class, () -> front.retrive1(segments("karbone-manifest.json")));
+		Files.createDirectories(folder);
+		Files.writeString(folder.resolve("index.html"), "x", StandardCharsets.UTF_8);
+		Assertions.assertThrows(NotFoundException.class, () -> front.retrive1(segments("karbone-manifest.json")));
+	}
+
+	@Test
+	void unreadableFolderIsSkipped() throws Exception {
+		final Path folder = Files.createDirectories(root.resolve("manifest-denied"));
+		final Path denied = Files.createDirectories(folder.resolve("private"));
+		Files.writeString(denied.resolve("x.js"), "x", StandardCharsets.UTF_8);
+		Files.writeString(folder.resolve("index.html"), "x", StandardCharsets.UTF_8);
+		Assumptions.assumeTrue(denied.toFile().setReadable(false) && !Files.isReadable(denied));
+		try {
+			Assertions.assertEquals(List.of("index.html"), pathsOf(manifestOf(new Front(folder))));
+		} finally {
+			denied.toFile().setReadable(true);
+		}
+	}
+
+	@Test
+	void onlyFingerprintedFilesAreKeptByTheClient() throws Exception {
+		final Path folder = Files.createDirectories(root.resolve("cache-front"));
+		Files.writeString(folder.resolve("index.html"), "x", StandardCharsets.UTF_8);
+		Files.writeString(folder.resolve("index-Ab3dE9fG.js"), "x", StandardCharsets.UTF_8);
+		Files.writeString(folder.resolve("logo-dark-mode.png"), "x", StandardCharsets.UTF_8);
+		final Front front = new Front(folder);
+		final String index = front.retrive1(segments("index.html")).getHeaderString("Cache-Control");
+		Assertions.assertTrue(index.contains("no-cache"), index);
+		Assertions.assertTrue(front.retrive0().getHeaderString("Cache-Control").contains("no-cache"));
+		Assertions.assertTrue(
+				front.retrive1(segments("some", "route")).getHeaderString("Cache-Control").contains("no-cache"));
+		Assertions.assertTrue(
+				front.retrive1(segments("logo-dark-mode.png")).getHeaderString("Cache-Control").contains("no-cache"));
+		final String hashed = front.retrive1(segments("index-Ab3dE9fG.js")).getHeaderString("Cache-Control");
+		Assertions.assertTrue(hashed.contains("max-age=60"), hashed);
+		Assertions.assertFalse(hashed.contains("no-cache"), hashed);
 	}
 
 	@Test

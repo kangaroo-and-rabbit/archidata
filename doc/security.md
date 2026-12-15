@@ -678,8 +678,15 @@ refused even when the base is `/data/front`, and so is a symbolic link that lead
 any file lookup: it is never replaced by `index.html`)
 `{app, version, buildDate, files: [{path, size, sha256, type}]}`: the files the front serves (extensions
 `FrontGeneric` knows, lazy chunks included), with paths relative to the front folder, never a link that leads
-out of it. It is computed on the first request and kept (the front folder is an immutable image), answered with
-`Cache-Control: no-cache, no-store`. It lists nothing that is not already served. Set `appName`, `appVersion`
+out of it. Not listed: hidden files and folders (a segment starting with `.`), audio and video (the copy only
+holds the code of the front), files above `manifestMaxFileSize` (20 MiB), paths with a character outside
+`[A-Za-z0-9._~@+-]`, unreadable folders (a WARN each). It is computed on the first request, one computation at a
+time per front (the other requests wait and share it), and kept; at most every `manifestRevalidateMillis` (10 s)
+a signature of the folder (count, sizes, newest date, no file read) is compared and the manifest recomputed if it
+changed. A failure is kept 5 s. Answered with `Cache-Control: no-cache, no-store`. `index.html` and any file
+without a build hash in its name (Vite `name-Ab3dE9fG.js`) are served `no-cache`, so a fresh manifest never meets a
+stale page; hashed files keep `max-age=60`. It lists nothing that is not already served, except that a hidden
+file stays reachable by its name as before. Set `appName`, `appVersion`
 and `appBuildDate` in the constructor of the subclass (the values the application already answers in its health
 check); without them `version` is a digest of the listed files and `buildDate` the newest file date. A real file
 named `karbone-manifest.json` is shadowed and not listed. Never put a secret in a front bundle.
