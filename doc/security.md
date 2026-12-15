@@ -674,6 +674,16 @@ normalized `Path`s (`Path.startsWith(Path)`, whole name elements): `../front-old
 refused even when the base is `/data/front`, and so is a symbolic link that leads out of the base. The
 404 messages no longer repeat the requested name.
 
+`GET <front>/karbone-manifest.json` answers (without authentication, like the rest of the front, and before
+any file lookup: it is never replaced by `index.html`)
+`{app, version, buildDate, files: [{path, size, sha256, type}]}`: the files the front serves (extensions
+`FrontGeneric` knows, lazy chunks included), with paths relative to the front folder, never a link that leads
+out of it. It is computed on the first request and kept (the front folder is an immutable image), answered with
+`Cache-Control: no-cache, no-store`. It lists nothing that is not already served. Set `appName`, `appVersion`
+and `appBuildDate` in the constructor of the subclass (the values the application already answers in its health
+check); without them `version` is a digest of the listed files and `buildDate` the newest file date. A real file
+named `karbone-manifest.json` is shadowed and not listed. Never put a secret in a front bundle.
+
 
 ### CORS
 
