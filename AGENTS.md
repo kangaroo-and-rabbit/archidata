@@ -261,6 +261,10 @@ Each point was checked against the code; the doc page gives the details.
   (`JacksonExceptionCatcher`). `InputExceptionCatcher` reports the real status. See `doc/error_handling.md`.
 - **Compile the application with `-parameters`** (`<maven.compiler.parameters>true</maven.compiler.parameters>`),
   otherwise the validation errors name the method arguments `arg0`, `arg1`….
+- **A single jar (`jar-with-dependencies`, shade) needs `Multi-Release: true` in its manifest**
+  (`<archive><manifestEntries>`): otherwise `hibernate-accessor` (Hibernate Validator 9.2) loads its base classes and
+  the server stops at startup on `NoClassDefFoundError: io/smallrye/classfile/ClassFileElement`, which the tests do
+  not show. See `doc/TUTORIAL_01_first_install.md`.
 - **Relation keys**: the key of a `@ManyToOneDoc`, `@OneToManyDoc` or `@ManyToManyDoc` field is an
   `ObjectId`, a `Long` or a `UUID` (a `List` of them on the collection side), or the target
   entity itself to expand it. Any other type (`String`...) is rejected with an error naming the

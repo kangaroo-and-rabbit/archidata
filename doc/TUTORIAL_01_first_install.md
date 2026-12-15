@@ -75,6 +75,23 @@ archidata brings Jersey, Grizzly, Jackson, the MongoDB driver, Hibernate Validat
 `jul-to-slf4j`. A released version is on Maven Central; a `-SNAPSHOT` version must first be
 installed from the archidata root with `mvn install -DskipTests`.
 
+To ship the server as a single jar (`maven-assembly-plugin` with `jar-with-dependencies`, or the
+shade plugin), write `Multi-Release: true` in its manifest:
+
+```xml
+<archive>
+	<manifestEntries>
+		<Multi-Release>true</Multi-Release>
+	</manifestEntries>
+</archive>
+```
+
+Hibernate Validator 9.2 reads the beans through `hibernate-accessor`, a multi-release jar whose
+Java 24+ classes use the JDK ClassFile API. A merged jar without that entry loads its base classes
+instead, which need `io.smallrye.classfile`, not brought: the server stops at startup with a
+`NoClassDefFoundError: io/smallrye/classfile/ClassFileElement`. The tests do not see it, since
+Maven puts the original jars on the class path.
+
 Without a `src/main/resources/logback.xml`, Logback logs everything at DEBUG, MongoDB driver
 included: the sample ships a short one at INFO.
 
